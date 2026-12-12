@@ -434,7 +434,7 @@ class _MarqueeState extends State<Marquee> with SingleTickerProviderStateMixin {
           textScaler: MediaQuery.textScalerOf(context),
         )..layout();
         final moving = allowed && c.maxWidth.isFinite && tp.width > c.maxWidth && (!widget.hoverOnly || _hover);
-        final run = tp.width + _gap;
+        final run = tp.width + _gap, height = tp.height;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _sync(moving, run);
         });
@@ -444,6 +444,7 @@ class _MarqueeState extends State<Marquee> with SingleTickerProviderStateMixin {
         return ClipRect(
           child: SizedBox(
             width: c.maxWidth,
+            height: height, // OverflowBox fills its parent: in a Column that height is unbounded
             child: AnimatedBuilder(
               animation: _c,
               builder: (context, child) {

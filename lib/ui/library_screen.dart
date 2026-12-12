@@ -32,6 +32,13 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   int _tab = 5; // 0 folders, 1 videos, 2 music, 3 groups, 4 settings, 5 home (large screens)
+  int _beforeSettings = 5; // where Settings' Back button returns to
+  void _select(int tab) {
+    if (tab == 4 && _tab != 4) _beforeSettings = _tab;
+    _tab = tab;
+  }
+
+  Widget get _settingsBack => IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded), onPressed: () => _go(_beforeSettings));
   bool _searching = false;
   String _query = '';
   (String, List<VideoItem> Function(), VideoGroup?)? _open; // large screens: a folder or group shown beside the sidebar
@@ -175,14 +182,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final showSearch = (_tab < 2 && lib.access == true) || (_tab == 2 && lib.musicAccess == true);
     return PopScope(
       // With music playing, Back on the home screen hides the app instead of closing it, so the music goes on.
-      canPop: !widget.music.active,
+      // In Settings, Back returns to the page you came from.
+      canPop: !widget.music.active && _tab != 4,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) Device.moveToBack();
+        if (didPop) return;
+        _tab == 4 ? _go(_beforeSettings) : Device.moveToBack();
       },
       child: Scaffold(
         extendBody: true,
         appBar: AppBar(
-          titleSpacing: Tokens.pad * 1.5,
+          leading: _tab == 4 && !_searching ? _settingsBack : null,
+          titleSpacing: _tab == 4 ? 0 : Tokens.pad * 1.5,
           title: _searching
               ? TextField(
                   autofocus: true,
@@ -215,7 +225,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             MiniPlayer(music: widget.music),
-            _PillNav(index: _tab, onTap: (i) => setState(() => (_tab = i, _searching = false, _query = ''))),
+            _PillNav(
+              index: _tab,
+              onTap: (i) => setState(() {
+                _select(i);
+                (_searching = false, _query = '');
+              }),
+            ),
           ],
         ),
         floatingActionButton: _tab == 3
@@ -359,7 +375,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   };
 
   void _go(int tab) => setState(() {
-    _tab = tab;
+    _select(tab);
     _open = null;
     _query = '';
     _search.clear();
@@ -380,6 +396,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         children: [
           if (_open != null) ...[
             IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded), onPressed: () => setState(() => _open = null)),
+            const SizedBox(width: Tokens.gap),
+          ] else if (_tab == 4 && shown.isNotEmpty) ...[
+            _settingsBack,
             const SizedBox(width: Tokens.gap),
           ],
           Expanded(
@@ -469,10 +488,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ],
     );
     final divider = VerticalDivider(width: 1, color: cs.outlineVariant.withValues(alpha: 0.4));
-    return Scaffold(
-      body: SafeArea(
-        child: Row(
-          children: store.get(S.deskSidebarRight) ? [Expanded(child: content), divider, side] : [side, divider, Expanded(child: content)],
+    final backHere = _open != null || (_tab == 4 && shown.isNotEmpty);
+    return PopScope(
+      // Tablets: the back key leaves an open folder or Settings, like the Back button.
+      canPop: !backHere && !widget.music.active,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_open != null) return setState(() => _open = null);
+        backHere ? _go(_beforeSettings) : Device.moveToBack();
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: Row(
+            children: store.get(S.deskSidebarRight) ? [Expanded(child: content), divider, side] : [side, divider, Expanded(child: content)],
+          ),
         ),
       ),
     );

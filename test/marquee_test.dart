@@ -60,4 +60,13 @@ void main() {
     expect(_shift(tester), 0);
     expect(tester.widget<Text>(find.text(_long)).overflow, TextOverflow.ellipsis);
   });
+
+  testWidgets('a scrolling name inside a Column keeps the text height (player panel, cards)', (tester) async {
+    await _show(tester, const Column(mainAxisSize: MainAxisSize.min, children: [Marquee(_long), Text('below')]));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(Marquee)).height, lessThan(40));
+    await _show(tester, const SizedBox());
+  });
 }
