@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 
 import '../platform/device.dart';
@@ -34,13 +37,56 @@ class Library extends ChangeNotifier {
     loading = true;
     notifyListeners();
     try {
-      if (access == true) videos = await Device.videos();
-      if (musicAccess == true) songs = await Device.songs();
+      if (Platform.isWindows) {
+        await _scanDesktop();
+      } else {
+        if (access == true) videos = await Device.videos();
+        if (musicAccess == true) songs = await Device.songs();
+      }
       error = null;
     } catch (e) {
       error = '$e';
     }
     loading = false;
+    notifyListeners();
+  }
+
+  // Desktop has no system media index, so ShowBo keeps its own: the library saved last time shows at once, then one
+  // search of the drives brings it up to date, reading details only for new or changed files. The very first time,
+  // names show after the quick search and lengths fill in when the full one finishes.
+  bool _shown = false;
+  Future<void> _scanDesktop() async {
+    final file = File('${await Device.filesDir()}${Platform.pathSeparator}library.json');
+    var known = const <Object?>[];
+    if (!_shown) {
+      try {
+        final saved = jsonDecode(await file.readAsString()) as Map<String, Object?>;
+        _apply((saved['videos'] as List).cast(), (saved['songs'] as List).cast());
+        known = [...(saved['videos'] as List), ...(saved['songs'] as List)];
+      } catch (_) {
+        _apply(const [], const []); // no saved library yet (or unreadable): list names first, details after
+        final quick = await Device.library(quick: true);
+        _apply(quick.videos, quick.songs);
+      }
+      _shown = true;
+    } else {
+      known = [...videos.map((v) => _raw[v.uri]), ...songs.map((s) => _raw[s.uri])].nonNulls.toList();
+    }
+    final full = await Device.library(known: known);
+    _apply(full.videos, full.songs);
+    await file.writeAsString(jsonEncode({'videos': full.videos.map(_plain).toList(), 'songs': full.songs.map(_plain).toList()}));
+  }
+
+  final _raw = <String, Map<Object?, Object?>>{}; // uri -> what the search returned, kept to save and to compare next time
+  static Map<String, Object?> _plain(Map<Object?, Object?> m) => {for (final e in m.entries) '${e.key}': e.value};
+
+  void _apply(List<Map<Object?, Object?>> v, List<Map<Object?, Object?>> s) {
+    _raw
+      ..clear()
+      ..addEntries([...v, ...s].map((m) => MapEntry(m['uri'] as String, m)));
+    if (access == true) videos = [for (final m in v) VideoItem.fromMap(m)];
+    if (musicAccess == true) songs = [for (final m in s) SongItem.fromMap(m)];
+    loading = videos.isEmpty && songs.isEmpty; // a list on screen: show it, the update continues quietly
     notifyListeners();
   }
 

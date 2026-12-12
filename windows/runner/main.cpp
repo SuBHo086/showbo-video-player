@@ -11,17 +11,25 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // One ShowBo at a time: a video double-clicked in Explorer while ShowBo is open plays in the open window.
   HANDLE single = ::CreateMutexW(nullptr, TRUE, L"ShowBo.SingleInstance");
   if (single && ::GetLastError() == ERROR_ALREADY_EXISTS) {
-    if (HWND other = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"ShowBo")) {
+    // Only a visible, answering ShowBo takes over; one that is closing (window already gone) is left alone and
+    // this one starts normally, so a double-click never waits on it.
+    HWND other = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"ShowBo");
+    if (other && ::IsWindowVisible(other)) {
       int argc = 0;
       wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+      bool handed = true;
       if (argv && argc > 1) {
         COPYDATASTRUCT cd{kOpenFileMessage, static_cast<DWORD>((wcslen(argv[1]) + 1) * sizeof(wchar_t)), argv[1]};
-        ::SendMessageW(other, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cd));
+        DWORD_PTR answer = 0;
+        handed = ::SendMessageTimeoutW(other, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cd), SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, &answer) &&
+                 answer;
       }
       if (argv) ::LocalFree(argv);
-      if (::IsIconic(other)) ::ShowWindow(other, SW_RESTORE);
-      ::SetForegroundWindow(other);
-      return EXIT_SUCCESS;
+      if (handed) {
+        if (::IsIconic(other)) ::ShowWindow(other, SW_RESTORE);
+        ::SetForegroundWindow(other);
+        return EXIT_SUCCESS;
+      }
     }
   }
 

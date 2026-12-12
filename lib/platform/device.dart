@@ -155,7 +155,7 @@ class Device {
     return [for (final m in list) SongItem.fromMap(m)];
   }
 
-  static Future<Uint8List?> art(int songId) => _cached('a$songId', () => _ch.invokeMethod<Uint8List>('art', {'id': songId}));
+  static Future<Uint8List?> art(int songId, [String? uri]) => _cached('a$songId', () => _ch.invokeMethod<Uint8List>('art', {'id': songId, 'uri': uri}));
 
   static final _spectra = <String, Future<SpectrumData?>>{};
 
@@ -257,7 +257,15 @@ class Device {
     return [for (final m in list) VideoItem.fromMap(m)];
   }
 
-  static Future<Uint8List?> thumbnail(int id) => _cached('v$id', () => _ch.invokeMethod<Uint8List>('thumbnail', {'id': id}));
+  static Future<Uint8List?> thumbnail(int id, [String? uri]) => _cached('v$id', () => _ch.invokeMethod<Uint8List>('thumbnail', {'id': id, 'uri': uri}));
+
+  /// Desktop: every video and song in one search of the drives. [quick]: names, sizes and dates only. Files in
+  /// [known] (the saved library) keep their details when unchanged, so only new files are read.
+  static Future<({List<Map<Object?, Object?>> videos, List<Map<Object?, Object?>> songs})> library({bool quick = false, List<Object?> known = const []}) async {
+    final m = await _ch.invokeMapMethod<String, Object?>('library', {'quick': quick, 'known': known}) ?? const {};
+    List<Map<Object?, Object?>> list(Object? v) => [for (final e in (v as List?) ?? const []) (e as Map).cast<Object?, Object?>()];
+    return (videos: list(m['videos']), songs: list(m['songs']));
+  }
 
   static Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() load) {
     final hit = _thumbs.remove(key);

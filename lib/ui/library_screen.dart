@@ -848,7 +848,7 @@ class Thumb extends StatelessWidget {
             ColoredBox(color: cs.surfaceContainerHighest),
             if (item.id >= 0)
               FutureBuilder(
-                future: Device.thumbnail(item.id),
+                future: Device.thumbnail(item.id, item.uri),
                 builder: (_, s) => s.data == null
                     ? Icon(Icons.movie_outlined, color: cs.onSurfaceVariant)
                     : Image.memory(

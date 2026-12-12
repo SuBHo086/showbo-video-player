@@ -386,6 +386,7 @@ void Fft(std::vector<double>& re, std::vector<double>& im) {
 }
 
 std::atomic<int> g_generation{0};  // a newer request cancels an older one
+std::atomic<bool> g_quit{false};    // the app is closing: long background work stops
 
 std::optional<std::vector<uint8_t>> Analyse(const std::wstring& path, int gen, LONGLONG maxDuration) {
   ComPtr<IMFSourceReader> r;
@@ -418,7 +419,7 @@ std::optional<std::vector<uint8_t>> Analyse(const std::wstring& path, int gen, L
   const double lo = 40, hi = std::min(16000.0, rate / 2.0);
 
   for (;;) {
-    if (gen != g_generation) return std::nullopt;
+    if (gen != g_generation || g_quit) return std::nullopt;
     DWORD flags = 0;
     ComPtr<IMFSample> s;
     if (FAILED(r->ReadSample(audio, 0, nullptr, &flags, nullptr, &s))) return std::nullopt;
@@ -568,10 +569,12 @@ class Device : public std::enable_shared_from_this<Device> {
   }
 
   void Shutdown() {
+    g_quit = true;  // background searches stop now, so the app doesn't linger after its window closes
     if (original_brightness_ >= 0) SetScreenBrightness(original_brightness_);  // the screen goes back to how it was
     original_brightness_ = -1;
     g_generation++;
     io_.reset();
+    scan_.reset();
     analyser_.reset();
     slow_.reset();
     preview_.reset();
@@ -611,30 +614,32 @@ class Device : public std::enable_shared_from_this<Device> {
     Post([r, v = std::move(v)] { r->Success(v); });
   }
 
+  // The same file gets the same id every run (a hash of its path), so a saved library stays valid.
   int64_t IdFor(const std::wstring& path) {
+    const auto key = Lower(path);
+    uint64_t h = 1469598103934665603ULL;
+    for (wchar_t c : key) h = (h ^ static_cast<uint64_t>(c)) * 1099511628211ULL;
+    const auto id = static_cast<int64_t>(h & ((1ULL << 52) - 1));  // fits a Dart number on every platform
     std::lock_guard<std::mutex> l(ids_m_);
-    auto key = Lower(path);
-    auto it = ids_.find(key);
-    if (it != ids_.end()) return it->second;
-    const auto id = static_cast<int64_t>(paths_.size());
-    paths_.push_back(path);
-    ids_[key] = id;
+    paths_[id] = path;
     return id;
   }
 
   std::wstring PathFor(int64_t id) {
     std::lock_guard<std::mutex> l(ids_m_);
-    return id >= 0 && id < static_cast<int64_t>(paths_.size()) ? paths_[static_cast<size_t>(id)] : std::wstring();
+    auto it = paths_.find(id);
+    return it == paths_.end() ? std::wstring() : it->second;
   }
 
-  // Every media file on this PC, like the phone's media index: the user's own media folders on the Windows drive,
-  // and every other internal or USB drive (D:, E:…) in full, minus program, game and system folders.
-  std::vector<fs::path> Scan(const std::set<std::wstring>& exts, std::initializer_list<const KNOWNFOLDERID*> folders) {
+  // Every video and song on this PC, like the phone's media index, found in one walk: the user's own media folders on
+  // the Windows drive, and every other internal or USB drive (D:, E:…) in full, minus program, game and system folders.
+  // Stops early when the app closes.
+  void Walk(std::vector<fs::directory_entry>& videos, std::vector<fs::directory_entry>& songs) {
     static const std::set<std::wstring> kSkip = {L"windows", L"program files", L"program files (x86)", L"programdata", L"appdata",
                                                  L"windowsapps", L"steamlibrary", L"steamapps", L"epic games", L"xboxgames",
                                                  L"node_modules", L"$windows.~bt", L"$windows.~ws", L"recovery"};
     std::vector<std::wstring> roots;
-    for (const auto* id : folders) roots.push_back(KnownFolder(*id));
+    for (const auto* id : {&FOLDERID_Videos, &FOLDERID_Music, &FOLDERID_Downloads, &FOLDERID_Desktop}) roots.push_back(KnownFolder(*id));
     wchar_t windir[MAX_PATH] = {};
     GetWindowsDirectoryW(windir, MAX_PATH);
     const DWORD drives = GetLogicalDrives();
@@ -644,13 +649,12 @@ class Device : public std::enable_shared_from_this<Device> {
       const UINT type = GetDriveTypeW(root.c_str());
       if ((type == DRIVE_FIXED || type == DRIVE_REMOVABLE) && towupper(windir[0]) != root[0]) roots.push_back(root);
     }
-    std::vector<fs::path> found;
     std::set<std::wstring> seen;
     for (const auto& root : roots) {
       if (root.empty()) continue;
       std::error_code ec;
       fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-      for (; !ec && it != end; it.increment(ec)) {
+      for (; !ec && it != end && !g_quit; it.increment(ec)) {
         const auto attrs = GetFileAttributesW(it->path().c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) {
           if (it->is_directory(ec)) it.disable_recursion_pending();
@@ -660,49 +664,130 @@ class Device : public std::enable_shared_from_this<Device> {
           if (kSkip.count(Lower(it->path().filename().wstring()))) it.disable_recursion_pending();
           continue;
         }
-        if (!it->is_regular_file(ec) || !exts.count(Lower(it->path().extension().wstring()))) continue;
-        if (seen.insert(Lower(it->path().wstring())).second) found.push_back(it->path());
+        if (!it->is_regular_file(ec)) continue;
+        const auto ext = Lower(it->path().extension().wstring());
+        if (ext == L".ts" && it->file_size(ec) < 1024 * 1024) continue;  // .ts is also TypeScript code; a video is never that small
+        auto* into = kVideoExt.count(ext) ? &videos : kAudioExt.count(ext) ? &songs : nullptr;
+        if (into && seen.insert(Lower(it->path().wstring())).second) into->push_back(*it);
       }
     }
-    return found;
   }
 
-  EncodableList Videos() {
-    EncodableList out;
-    for (const auto& p : Scan(kVideoExt, {&FOLDERID_Videos, &FOLDERID_Downloads, &FOLDERID_Desktop})) {
-      const auto props = ReadProps(p.wstring());
-      std::error_code ec;
-      out.push_back(EncodableMap{
-          {"id", IdFor(p.wstring())},
-          {"uri", FileUri(p.wstring())},
-          {"name", Utf8(p.filename().wstring())},
-          {"folder", Utf8(p.parent_path().filename().wstring())},
-          {"durationMs", static_cast<int64_t>(props.ms)},
-          {"size", static_cast<int64_t>(fs::file_size(p, ec))},
-          {"width", static_cast<int64_t>(props.width)},
-          {"height", static_cast<int64_t>(props.height)},
-      });
+  // What the app already knows about each file from its saved library, keyed by lower-case path.
+  struct Known {
+    int64_t size = -1, modified = -1, ms = 0, width = 0, height = 0;
+    std::string title, artist, album;
+  };
+  static std::map<std::wstring, Known> ReadKnown(const EncodableValue* list) {
+    std::map<std::wstring, Known> out;
+    const auto* l = list ? std::get_if<EncodableList>(list) : nullptr;
+    if (!l) return out;
+    for (const auto& e : *l) {
+      const auto* m = std::get_if<EncodableMap>(&e);
+      if (!m) continue;
+      auto get = [&](const char* k) -> const EncodableValue* {
+        auto it = m->find(EncodableValue(k));
+        return it == m->end() ? nullptr : &it->second;
+      };
+      auto num = [&](const char* k) -> int64_t { const auto* v = get(k); return v && !v->IsNull() ? v->LongValue() : 0; };
+      auto str = [&](const char* k) { const auto* v = get(k); const auto* s = v ? std::get_if<std::string>(v) : nullptr; return s ? *s : std::string(); };
+      const auto uri = str("uri");
+      if (uri.empty()) continue;
+      Known k;
+      k.size = num("size");
+      k.modified = num("modified");
+      k.ms = num("durationMs");
+      k.width = num("width");
+      k.height = num("height");
+      k.title = str("title");
+      k.artist = str("artist");
+      k.album = str("album");
+      out[Lower(PathFromUri(uri))] = std::move(k);
     }
     return out;
   }
 
-  EncodableList Songs() {
-    EncodableList out;
-    for (const auto& p : Scan(kAudioExt, {&FOLDERID_Music, &FOLDERID_Downloads})) {
-      const auto props = ReadProps(p.wstring());
-      std::error_code ec;
-      out.push_back(EncodableMap{
-          {"id", IdFor(p.wstring())},
-          {"uri", FileUri(p.wstring())},
-          {"title", Utf8(props.title.empty() ? p.stem().wstring() : props.title)},
-          {"artist", Utf8(props.artist)},
-          {"album", Utf8(props.album)},
-          {"albumId", static_cast<int64_t>(0)},
-          {"durationMs", static_cast<int64_t>(props.ms)},
-          {"size", static_cast<int64_t>(fs::file_size(p, ec))},
-      });
-    }
+  static int64_t UnixSeconds(const fs::file_time_type& t) {
+    return (static_cast<int64_t>(t.time_since_epoch().count()) - 116444736000000000LL) / 10000000;  // MSVC: 100 ns since 1601
+  }
+
+  // Windows' media details for many files, four at a time (each file is a slow disk read on a hard drive).
+  static std::vector<Props> ReadAllProps(const std::vector<std::wstring>& paths) {
+    std::vector<Props> out(paths.size());
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      for (size_t i; (i = next++) < paths.size() && !g_quit;) out[i] = ReadProps(paths[i]);
+      CoUninitialize();
+    };
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; t++) threads.emplace_back(work);
+    for (auto& t : threads) t.join();
     return out;
+  }
+
+  // The whole library in one go. [quick]: names, sizes and dates only (shown at once on the very first run).
+  // Otherwise files the app already knows (same size and date) keep their saved details; only new or changed
+  // files are read. Videos come newest first, songs by title, like the phone's index.
+  EncodableMap Library(bool quick, const std::map<std::wstring, Known>& known) {
+    std::vector<fs::directory_entry> vids, songs;
+    Walk(vids, songs);
+    auto describe = [&](std::vector<fs::directory_entry>& files, bool video) {
+      struct Row { fs::path path; int64_t size, modified; Props props; };
+      std::vector<Row> rows;
+      std::vector<std::wstring> todo;
+      std::vector<size_t> todoRow;
+      for (auto& f : files) {
+        std::error_code ec;
+        Row r{f.path(), static_cast<int64_t>(f.file_size(ec)), UnixSeconds(f.last_write_time(ec)), {}};
+        auto k = known.find(Lower(r.path.wstring()));
+        if (k != known.end() && k->second.size == r.size && k->second.modified == r.modified) {
+          r.props.ms = static_cast<uint64_t>(k->second.ms);
+          r.props.width = static_cast<uint32_t>(k->second.width);
+          r.props.height = static_cast<uint32_t>(k->second.height);
+          r.props.title = Wide(k->second.title);
+          r.props.artist = Wide(k->second.artist);
+          r.props.album = Wide(k->second.album);
+        } else if (!quick) {
+          todo.push_back(r.path.wstring());
+          todoRow.push_back(rows.size());
+        }
+        rows.push_back(std::move(r));
+      }
+      const auto props = ReadAllProps(todo);
+      for (size_t i = 0; i < todo.size(); i++) rows[todoRow[i]].props = props[i];
+      if (video) {
+        std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.modified > y.modified; });
+      } else {
+        auto title = [](const Row& r) { return Lower(r.props.title.empty() ? r.path.stem().wstring() : r.props.title); };
+        std::sort(rows.begin(), rows.end(), [&](const Row& x, const Row& y) { return title(x) < title(y); });
+      }
+      EncodableList out;
+      for (const auto& r : rows) {
+        const auto p = r.path.wstring();
+        EncodableMap m{
+            {"id", IdFor(p)},
+            {"uri", FileUri(p)},
+            {"size", r.size},
+            {"modified", r.modified},
+            {"durationMs", static_cast<int64_t>(r.props.ms)},
+        };
+        if (video) {
+          m[EncodableValue("name")] = Utf8(r.path.filename().wstring());
+          m[EncodableValue("folder")] = Utf8(r.path.parent_path().filename().wstring());
+          m[EncodableValue("width")] = static_cast<int64_t>(r.props.width);
+          m[EncodableValue("height")] = static_cast<int64_t>(r.props.height);
+        } else {
+          m[EncodableValue("title")] = Utf8(r.props.title.empty() ? r.path.stem().wstring() : r.props.title);
+          m[EncodableValue("artist")] = Utf8(r.props.artist);
+          m[EncodableValue("album")] = Utf8(r.props.album);
+          m[EncodableValue("albumId")] = static_cast<int64_t>(0);
+        }
+        out.push_back(std::move(m));
+      }
+      return out;
+    };
+    return EncodableMap{{"videos", describe(vids, true)}, {"songs", describe(songs, false)}};
   }
 
   static const EncodableValue* Arg(const flutter::MethodCall<EncodableValue>& call, const char* key) {
@@ -739,12 +824,13 @@ class Device : public std::enable_shared_from_this<Device> {
       r->Success(EncodableValue(Utf8(dir)));
     } else if (m == "hasAccess" || m == "requestAccess") {
       r->Success(EncodableValue(true));  // desktop apps can read the user's own media folders without a prompt
-    } else if (m == "videos") {
-      io_->Run([self, r] { self->Answer(r, EncodableValue(self->Videos())); });
-    } else if (m == "songs") {
-      io_->Run([self, r] { self->Answer(r, EncodableValue(self->Songs())); });
+    } else if (m == "library") {
+      const bool quick = BoolArg(call, "quick");
+      auto known = ReadKnown(Arg(call, "known"));
+      scan_->Run([self, r, quick, known = std::move(known)] { self->Answer(r, EncodableValue(self->Library(quick, known))); });
     } else if (m == "thumbnail" || m == "art") {
-      const auto path = PathFor(IntArg(call, "id"));
+      auto path = PathFor(IntArg(call, "id"));
+      if (path.empty() && !StringArg(call, "uri").empty()) path = PathFromUri(StringArg(call, "uri"));  // from the saved library, before the scan
       const int w = m == "art" ? 512 : 320, h = m == "art" ? 512 : 180;
       io_->Run([self, r, path, w, h] {
         auto png = path.empty() ? std::vector<uint8_t>() : Picture(path, w, h);
@@ -912,7 +998,8 @@ class Device : public std::enable_shared_from_this<Device> {
         updater.MusicProperties().Artist(winrt::to_hstring(StringArg(call, "artist")));
         updater.Thumbnail(nullptr);
         updater.Update();
-        const auto path = PathFor(song);
+        auto path = PathFor(song);
+        if (path.empty() && !StringArg(call, "uri").empty()) path = PathFromUri(StringArg(call, "uri"));
         auto smtc = smtc_;
         if (!path.empty()) {
           io_->Run([path, smtc, song, self = shared_from_this()] {  // the cover loads off the UI thread
@@ -957,9 +1044,9 @@ class Device : public std::enable_shared_from_this<Device> {
   std::mutex m_;
   std::deque<std::function<void()>> pending_;
   std::mutex ids_m_;
-  std::map<std::wstring, int64_t> ids_;
-  std::vector<std::wstring> paths_;
+  std::map<int64_t, std::wstring> paths_;
   std::unique_ptr<Worker> io_ = std::make_unique<Worker>();
+  std::unique_ptr<Worker> scan_ = std::make_unique<Worker>();  // the long drive search, so thumbnails never wait behind it
   std::unique_ptr<Worker> analyser_ = std::make_unique<Worker>();
   std::unique_ptr<Worker> slow_ = std::make_unique<Worker>();
   std::unique_ptr<Worker> preview_ = std::make_unique<Worker>();

@@ -34,17 +34,19 @@ abstract final class Tokens {
   static const dot = 7.0;
   static const navHeight = 68.0;
 
+  /// Background, surface, raised surface, text and quiet text; [style] null is the light theme.
+  static (Color, Color, Color, Color, Color) colours(DarkStyle? style) => switch (style) {
+    null => (const Color(0xFFF4ECDD), const Color(0xFFFFFAF1), const Color(0xFFEADFCC), plum, const Color(0xFF6B5560)),
+    DarkStyle.plum => (const Color(0xFF150B14), const Color(0xFF241724), const Color(0xFF342337), cream, const Color(0xFFC7B6B1)),
+    DarkStyle.oled => (const Color(0xFF000000), const Color(0xFF111111), const Color(0xFF1E1E1E), const Color(0xFFF2F2F2), const Color(0xFFAAAAAA)),
+    DarkStyle.contrast => (const Color(0xFF000000), const Color(0xFF000000), const Color(0xFF1A1A1A), const Color(0xFFFFFFFF), const Color(0xFFFFFFFF)),
+  };
+
   static ThemeData theme(Brightness b, AppStore store) {
     final dark = b == Brightness.dark;
     final accent = Color(store.get(S.accent));
     final onAccent = accent.computeLuminance() > 0.45 ? plum : cream;
-    final (bg, surface, high, text, text2) = !dark
-        ? (const Color(0xFFF4ECDD), const Color(0xFFFFFAF1), const Color(0xFFEADFCC), plum, const Color(0xFF6B5560))
-        : switch (store.get(S.darkStyle)) {
-            DarkStyle.plum => (const Color(0xFF150B14), const Color(0xFF241724), const Color(0xFF342337), cream, const Color(0xFFC7B6B1)),
-            DarkStyle.oled => (const Color(0xFF000000), const Color(0xFF111111), const Color(0xFF1E1E1E), const Color(0xFFF2F2F2), const Color(0xFFAAAAAA)),
-            DarkStyle.contrast => (const Color(0xFF000000), const Color(0xFF000000), const Color(0xFF1A1A1A), const Color(0xFFFFFFFF), const Color(0xFFFFFFFF)),
-          };
+    final (bg, surface, high, text, text2) = colours(dark ? store.get(S.darkStyle) : null);
     final style = ShowBoStyle.from(store, surface: high, dark: dark);
     final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(style.radius));
     return ThemeData(

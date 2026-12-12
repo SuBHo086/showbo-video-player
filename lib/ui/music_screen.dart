@@ -31,7 +31,7 @@ class Art extends StatelessWidget {
       child: SizedBox.square(
         dimension: size,
         child: FutureBuilder<Uint8List?>(
-          future: Device.art(song.id),
+          future: Device.art(song.id, song.uri),
           builder: (_, s) => s.data != null
               ? Image.memory(
                   s.data!,
@@ -533,7 +533,7 @@ class _Backdrop extends StatelessWidget {
   final List<Color> colors;
   @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
-    future: Device.art(song.id),
+    future: Device.art(song.id, song.uri),
     builder: (_, s) => s.data != null
         ? Image.memory(s.data!, cacheWidth: 32, fit: BoxFit.cover, filterQuality: FilterQuality.high, gaplessPlayback: true)
         : DecoratedBox(
