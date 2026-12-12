@@ -44,9 +44,17 @@ void main() {
 
   test('damaged or out-of-range data falls back to defaults', () {
     final a = AppStore.memory({
-      'settings': {'skipSeconds': 'ten', 'themeMode': 'purple', 'subtitleScale': 99, 'eq': [1, 2], 'glass': 0.1},
+      'settings': {
+        'skipSeconds': 'ten',
+        'themeMode': 'purple',
+        'subtitleScale': 99,
+        'eq': [1, 2],
+        'glass': 0.1,
+      },
       'positions': {'a': 'x'},
-      'groups': [{'id': 1}],
+      'groups': [
+        {'id': 1},
+      ],
       'watched': [1, 'ok'],
     });
     expect(a.get(S.skipSeconds), 10);

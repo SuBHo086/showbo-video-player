@@ -27,11 +27,12 @@ object Spectrum {
     const val FPS = 30
     const val BANDS = 32
     private const val N = 1024 // FFT size
-    private const val MAX_US = 30L * 60 * 1_000_000 // longer files are skipped: the visualizer then rests
+    const val MAX_US = 30L * 60 * 1_000_000 // longer songs are skipped: the visualizer then rests
+    const val MAX_US_LONG = 4L * 60 * 60 * 1_000_000 // films, for subtitle auto sync
 
     @Volatile var generation = 0 // a newer request cancels an older one
 
-    fun analyse(context: Context, uri: Uri, gen: Int): ByteArray? {
+    fun analyse(context: Context, uri: Uri, gen: Int, maxUs: Long = MAX_US): ByteArray? {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -39,7 +40,7 @@ object Spectrum {
             val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return null
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
-            if (fmt.containsKey(MediaFormat.KEY_DURATION) && fmt.getLong(MediaFormat.KEY_DURATION) > MAX_US) return null
+            if (fmt.containsKey(MediaFormat.KEY_DURATION) && fmt.getLong(MediaFormat.KEY_DURATION) > maxUs) return null
             codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!).apply { configure(fmt, null, null, 0); start() }
 
             var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)

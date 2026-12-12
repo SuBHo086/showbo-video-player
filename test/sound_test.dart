@@ -24,7 +24,15 @@ void main() {
   });
 
   test('uses only filters present in the bundled engine', () {
-    final s = const SoundSettings(eq: [1, 2, 3, 4, 5, -1, -2, -3, -4, -5], preamp: 3, bass: 6, treble: 6, balance: 0.3, width: 0.4, mono: false).toFilterChain();
+    final s = const SoundSettings(
+      eq: [1, 2, 3, 4, 5, -1, -2, -3, -4, -5],
+      preamp: 3,
+      bass: 6,
+      treble: 6,
+      balance: 0.3,
+      width: 0.4,
+      mono: false,
+    ).toFilterChain();
     final inner = RegExp(r'lavfi=\[(.*)\]').firstMatch(s)!.group(1)!;
     final names = inner.split(',').map((f) => f.split('=').first).toSet();
     expect(names.difference({'volume', 'equalizer', 'pan'}), isEmpty);

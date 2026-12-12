@@ -29,6 +29,7 @@ abstract final class Tokens {
   static const thumb = 132.0;
   static const heroMax = 420.0;
   static const heroWide = 480.0; // continue-watching cards on large screens
+  static const previewWidth = 176.0; // the picture above the progress bar while seeking
   static const dot = 7.0;
   static const navHeight = 68.0;
 

@@ -9,8 +9,9 @@ import 'store/app_store.dart';
 import 'ui/library_screen.dart';
 import 'ui/tokens.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  Device.launchArgs = args;
   MediaKit.ensureInitialized();
   final store = await AppStore.load();
   // Low-memory phones start with the heavy effects off; the user can turn them back on in Settings.

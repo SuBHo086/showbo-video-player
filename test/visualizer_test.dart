@@ -21,22 +21,26 @@ void main() {
   testWidgets('every visualizer style keeps animating while music plays', (tester) async {
     final data = SpectrumData(30, 32, Uint8List.fromList(List.generate(30 * 32 * 5, (i) => (i * 37) % 256)));
     for (final light in [false, true]) {
-    for (final style in VisualizerStyle.values.where((s) => s != VisualizerStyle.off)) {
-      await tester.pumpWidget(MaterialApp(home: Visualizer(
-        key: ValueKey('$style $light'),
-        light: light,
-        engine: _Engine(),
-        data: data,
-        style: style,
-        intensity: 1,
-        colors: visualizerColors(style, const Color(0xFFF16447), useAccent: false),
-        background: const SizedBox(),
-        cover: (d) => SizedBox.square(dimension: d),
-      )));
-      await tester.pump(const Duration(milliseconds: 16));
-      await tester.pump(const Duration(milliseconds: 16));
-      expect(tester.binding.hasScheduledFrame, isTrue, reason: '$style (light: $light) stopped drawing');
-    }
+      for (final style in VisualizerStyle.values.where((s) => s != VisualizerStyle.off)) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Visualizer(
+              key: ValueKey('$style $light'),
+              light: light,
+              engine: _Engine(),
+              data: data,
+              style: style,
+              intensity: 1,
+              colors: visualizerColors(style, const Color(0xFFF16447), useAccent: false),
+              background: const SizedBox(),
+              cover: (d) => SizedBox.square(dimension: d),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.binding.hasScheduledFrame, isTrue, reason: '$style (light: $light) stopped drawing');
+      }
     }
     await tester.pumpWidget(const SizedBox()); // disposes the ticker
   });

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -45,6 +46,11 @@ class MediaKitEngine extends PlaybackEngine {
             for (final (i, x) in t.subtitle.where((x) => _real(x.id)).indexed)
               EngineTrack(x.id, x.title ?? _lang(x.language) ?? 'Subtitle ${i + 1}', _detail([_lang(x.language), x.codec])),
           ];
+          // Picture subtitles (Blu-ray, DVD) have no text for the app to draw: mpv draws those itself.
+          _pictureSubs = {
+            for (final x in t.subtitle)
+              if (const ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'].contains(x.codec)) x.id,
+          };
           _syncTracks();
         }),
       ),
@@ -58,13 +64,14 @@ class MediaKitEngine extends PlaybackEngine {
   Timer? _errorTimer;
   late final List<StreamSubscription<Object?>> _subs;
 
-  bool _playing = false, _buffering = false, _hasMedia = false, _completed = false;
+  bool _playing = false, _buffering = false, _hasMedia = false, _completed = false, _muted = false;
   bool? _landscape;
   double _rate = 1;
   Duration _duration = Duration.zero, _audioDelay = Duration.zero, _subtitleDelay = Duration.zero;
   NativePlayer get _np => _player.platform as NativePlayer;
   String? _title, _error, _audioId, _subtitleId, _secondaryId;
   List<EngineTrack> _audio = const [], _subtitles = const [];
+  Set<String> _pictureSubs = const {};
 
   static bool _real(String id) => id != 'auto' && id != 'no';
   static String? _lang(String? code) => code?.toUpperCase();
@@ -125,6 +132,35 @@ class MediaKitEngine extends PlaybackEngine {
     await _player.open(Media(uri.toString(), start: start));
     await _np.setProperty('audio-delay', '0');
     await _np.setProperty('sub-delay', '0');
+    await setZoom(1, Offset.zero);
+  }
+
+  @override
+  bool get muted => _muted;
+
+  @override
+  Future<void> setMuted(bool on) async {
+    await _np.setProperty('mute', on ? 'yes' : 'no');
+    _set(() => _muted = on);
+  }
+
+  @override
+  Future<void> setZoom(double zoom, Offset pan) async {
+    await _np.setProperty('video-zoom', '${math.log(zoom) / math.ln2}'); // mpv takes powers of two
+    await _np.setProperty('video-pan-x', '${pan.dx}');
+    await _np.setProperty('video-pan-y', '${pan.dy}');
+  }
+
+  @override
+  Future<void> frameStep({required bool forward}) => _np.command([forward ? 'frame-step' : 'frame-back-step']);
+
+  @override
+  Future<Uint8List?> snapshot() => _player.screenshot(format: 'image/png');
+
+  @override
+  Future<void> addSubtitle(String text, {required String title}) async {
+    await _player.setSubtitleTrack(SubtitleTrack.data(text, title: title));
+    await _syncTracks();
   }
 
   /// What mpv is actually playing. media_kit reports the track last asked for, which is "auto" until
@@ -137,6 +173,7 @@ class MediaKitEngine extends PlaybackEngine {
         _audioId = on(aid) ? aid : null;
         _subtitleId = on(sid) ? sid : null;
       });
+      await _np.setProperty('sub-visibility', _pictureSubs.contains(sid) ? 'yes' : 'no');
     } catch (_) {} // not loaded yet: the next track event tries again
   }
 

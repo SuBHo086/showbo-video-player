@@ -64,7 +64,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
-  if (HandleDeviceMessage(message)) return 0;
+  if (HandleDeviceMessage(message, lparam)) return message == WM_COPYDATA ? TRUE : 0;
 
   switch (message) {
     case WM_FONTCHANGE:

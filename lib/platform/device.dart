@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -82,6 +82,22 @@ class SongItem {
   final int albumId;
   final Duration duration;
   final int size;
+}
+
+/// A file another app (or Explorer) asked ShowBo to open.
+@immutable
+class OpenedFile {
+  const OpenedFile(this.uri, this.name, {required this.audio});
+  factory OpenedFile.fromMap(Map<Object?, Object?> m) {
+    final name = (m['name'] as String?) ?? 'Video';
+    final type = (m['type'] as String?) ?? '';
+    const songs = {'mp3', 'flac', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'wma', 'aif', 'aiff', 'ape', 'wv'};
+    final audio = type.startsWith('audio/') || (type.isEmpty && songs.contains(name.split('.').last.toLowerCase()));
+    return OpenedFile(m['uri'] as String, name, audio: audio);
+  }
+  final String uri;
+  final String name;
+  final bool audio;
 }
 
 /// How loud each frequency band is over time, measured from the song itself on the device.
@@ -182,11 +198,57 @@ class Device {
   static Future<void> moveToBack() => _ch.invokeMethod('moveToBack');
 
   /// Buttons from the notification, lock screen or headset: play, pause, next, prev, stop, seek.
-  static void onMediaAction(void Function(String action, Duration position) handle) => _ch.setMethodCallHandler((call) async {
-    if (call.arguments case {'action': final String a, 'position': final num p} when call.method == 'mediaAction') {
-      handle(a, Duration(milliseconds: p.toInt()));
+  static void onMediaAction(void Function(String action, Duration position) handle) {
+    _onMedia = handle;
+    _listen();
+  }
+
+  /// A video or song opened from outside while the app runs (Android "Open with", or a second double-click in Explorer).
+  static void onOpened(void Function(OpenedFile file) handle) {
+    _onOpened = handle;
+    _listen();
+  }
+
+  static void Function(String, Duration)? _onMedia;
+  static void Function(OpenedFile)? _onOpened;
+  static void _listen() => _ch.setMethodCallHandler((call) async {
+    switch (call.arguments) {
+      case {'action': final String a, 'position': final num p} when call.method == 'mediaAction':
+        _onMedia?.call(a, Duration(milliseconds: p.toInt()));
+      case final Map<Object?, Object?> m when call.method == 'opened':
+        _onOpened?.call(OpenedFile.fromMap(m));
     }
   });
+
+  /// The command line the app started with (Windows passes a double-clicked file here).
+  static List<String> launchArgs = const [];
+
+  /// The file the app was started to open, once; null for a normal start.
+  static Future<OpenedFile?> takeOpened() async {
+    if (isDesktop) {
+      final path = launchArgs.where((a) => !a.startsWith('-')).firstOrNull;
+      launchArgs = const [];
+      if (path == null || !File(path).existsSync()) return null;
+      return OpenedFile.fromMap({'uri': Uri.file(path).toString(), 'name': path.split(RegExp(r'[\\/]')).last, 'type': ''});
+    }
+    final m = await _ch.invokeMapMethod<Object?, Object?>('takeOpened');
+    return m == null ? null : OpenedFile.fromMap(m);
+  }
+
+  /// A small JPEG of the video near [at] for the seek preview; null if the system can't read this file.
+  static Future<Uint8List?> frameAt(String uri, Duration at) async {
+    try {
+      return await _ch.invokeMethod<Uint8List>('frameAt', {'uri': uri, 'ms': at.inMilliseconds});
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// The whole soundtrack of a film measured like a song (up to 4 hours), for subtitle auto sync. Not cached.
+  static Future<SpectrumData?> soundtrack(String uri) async {
+    final m = await _ch.invokeMapMethod<String, Object?>('spectrum', {'uri': uri, 'long': true});
+    return m == null ? null : SpectrumData((m['fps'] as num).toInt(), (m['bands'] as num).toInt(), m['data'] as Uint8List);
+  }
 
   static Future<List<VideoItem>> videos() async {
     final list = await _ch.invokeListMethod<Map<Object?, Object?>>('videos') ?? const [];

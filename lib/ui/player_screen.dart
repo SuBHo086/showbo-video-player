@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, compute;
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart' hide Thumb;
 import 'package:flutter/services.dart';
 
 import '../engine/playback_engine.dart';
+import '../engine/subtitle_sync.dart';
 import '../library/library.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
@@ -17,7 +20,7 @@ import 'widgets.dart';
 
 const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
-enum _Drag { seek, brightness, volume }
+enum _Drag { seek, brightness, volume, pan }
 
 /// One skip for the animation layer; [total] grows while the user keeps tapping the same side.
 @immutable
@@ -67,6 +70,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
   _SkipEvent? _skip;
   DateTime _lastSkip = DateTime(0);
 
+  // zoom: pinch with two fingers, Ctrl + wheel or + and − on a computer; drag to look around while zoomed
+  double _zoom = 1;
+  Offset _pan = Offset.zero;
+  final _fingers = <int, Offset>{};
+  bool _pinch = false; // two fingers went down: no seeking or volume until both lift
+  double _pinchDist = 0, _pinchZoom = 1;
+  Offset _pinchMid = Offset.zero, _pinchPan = Offset.zero;
+
+  bool _frames = false; // frame-by-frame mode replaces the play controls
+  List<(Duration, Duration)>? _cues; // the added subtitle file's lines, for auto sync
+  final _syncStatus = ValueNotifier<String?>(null);
+
   @override
   void initState() {
     super.initState();
@@ -95,6 +110,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     Device.setBrightness(null);
     if (_fullscreen) Device.setFullscreen(false);
     _keys.dispose();
+    _syncStatus.dispose();
     super.dispose();
   }
 
@@ -105,7 +121,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _rotate = null;
       _endHandled = false;
       _resumedAt = null;
+      _zoom = 1;
+      _pan = Offset.zero;
+      _frames = false;
+      _cues = null;
     });
+    _syncStatus.value = null;
     final start = store.get(S.resume) ? store.positionOf(item.uri) : null;
     await e.open(Uri.parse(item.uri), title: item.name, start: start);
     await _applyTuning();
@@ -229,6 +250,123 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
+  void _toggleMute() {
+    e.setMuted(!e.muted);
+    _showHint(e.muted ? Icons.volume_up_rounded : Icons.volume_off_rounded, e.muted ? 'Sound on' : 'Muted');
+  }
+
+  // ---- zoom
+  void _setZoom(double zoom, Offset pan) {
+    final z = zoom.clamp(1.0, 5.0);
+    final room = (z - 1) / (2 * z); // how far the picture may move before an edge comes into view
+    final p = Offset(pan.dx.clamp(-room, room), pan.dy.clamp(-room, room));
+    setState(() => (_zoom = z, _pan = p));
+    e.setZoom(z, p);
+  }
+
+  void _zoomBy(double factor) {
+    _setZoom(_zoom * factor, _pan);
+    _showHint(Icons.zoom_in_rounded, _zoom <= 1.001 ? 'Normal size' : '${_zoom.toStringAsFixed(1)}×');
+  }
+
+  void _fingerDown(PointerDownEvent d) {
+    _fingers[d.pointer] = d.localPosition;
+    if (_fingers.length == 2 && store.get(S.gestures) && !_locked) {
+      final p = _fingers.values.toList();
+      _pinch = true;
+      _drag = null;
+      _pinchDist = (p[0] - p[1]).distance;
+      _pinchMid = (p[0] + p[1]) / 2;
+      _pinchZoom = _zoom;
+      _pinchPan = _pan;
+    }
+  }
+
+  void _fingerMove(PointerMoveEvent d) {
+    if (!_fingers.containsKey(d.pointer)) return;
+    _fingers[d.pointer] = d.localPosition;
+    if (!_pinch || _fingers.length != 2 || _pinchDist < 1) return;
+    final p = _fingers.values.toList(), size = context.size!;
+    final z = _pinchZoom * (p[0] - p[1]).distance / _pinchDist;
+    final move = (p[0] + p[1]) / 2 - _pinchMid;
+    _setZoom(z, _pinchPan + Offset(move.dx / (size.width * z), move.dy / (size.height * z)));
+    _showHint(Icons.zoom_in_rounded, _zoom <= 1.001 ? 'Normal size' : '${_zoom.toStringAsFixed(1)}×');
+  }
+
+  void _fingerUp(PointerEvent d) {
+    _fingers.remove(d.pointer);
+    if (_fingers.isEmpty) _pinch = false;
+  }
+
+  // ---- frame by frame
+  void _toggleFrames() {
+    setState(() => _frames = !_frames);
+    if (_frames && e.playing) e.playOrPause();
+  }
+
+  Future<void> _step(bool forward) async {
+    await e.frameStep(forward: forward);
+    _poke();
+  }
+
+  /// Saves the picture on screen as a PNG wherever the user chooses.
+  Future<void> _saveFrame() async {
+    final png = await e.snapshot();
+    if (!mounted) return;
+    if (png == null) return _showHint(Icons.image_not_supported_outlined, 'No picture to save');
+    final base = item.name.contains('.') ? item.name.substring(0, item.name.lastIndexOf('.')) : item.name;
+    final at = formatTime(e.position.value).replaceAll(':', '-');
+    try {
+      final saved = await FilePicker.saveFile(fileName: '$base $at.png', bytes: png, mimeType: 'image/png', dialogTitle: 'Save this frame');
+      if (saved != null && mounted) _showHint(Icons.check_rounded, 'Frame saved');
+    } catch (err) {
+      if (mounted) _showHint(Icons.error_outline_rounded, "Couldn't save: $err");
+    }
+  }
+
+  // ---- subtitle files
+  Future<void> _addSubtitleFile() async {
+    final f = await FilePicker.pickFile(
+      dialogTitle: 'Choose a subtitle file',
+      // Phones don't know subtitle file types, so they'd hide them: let any file be picked and check it here.
+      type: Device.isDesktop ? FileType.custom : FileType.any,
+      allowedExtensions: Device.isDesktop ? const ['srt', 'vtt', 'ass', 'ssa'] : null,
+    );
+    if (f == null || !mounted) return;
+    final text = decodeSubtitle(await f.readAsBytes());
+    final cues = parseCues(text);
+    if (cues.isEmpty) {
+      _syncStatus.value = "${f.name} isn't a subtitle file ShowBo can read (SRT, VTT, ASS or SSA).";
+      return;
+    }
+    await e.addSubtitle(text, title: f.name);
+    _cues = cues;
+    await _autoSync();
+  }
+
+  /// Lines the added subtitle file up with the speech in the soundtrack.
+  Future<void> _autoSync() async {
+    final cues = _cues, uri = item.uri;
+    if (cues == null) return;
+    _syncStatus.value = 'Syncing with the speech… a film can take a minute.';
+    final sound = await Device.soundtrack(uri);
+    if (!mounted || item.uri != uri) return;
+    if (sound == null) {
+      _syncStatus.value = "Couldn't read this video's sound. Use Subtitle sync below to adjust by hand.";
+      return;
+    }
+    final shift = await compute(bestOffset, (cues: cues, data: sound.data, fps: sound.fps, bands: sound.bands, maxShiftSeconds: 90));
+    if (!mounted || item.uri != uri) return;
+    if (shift == null) {
+      _syncStatus.value = 'No clear match with the speech, so the timing is unchanged. Use Subtitle sync below to adjust by hand.';
+      return;
+    }
+    await e.setSubtitleDelay(shift);
+    final s = (shift.inMilliseconds.abs() / 1000).toStringAsFixed(1);
+    _syncStatus.value = shift == Duration.zero ? 'Already in sync with the speech.' : 'Synced: subtitles moved $s s ${shift.isNegative ? 'earlier' : 'later'}.';
+    if (mounted) _showHint(Icons.subtitles_rounded, 'Subtitles synced');
+  }
+
   void _toggleFullscreen() {
     _fullscreen = !_fullscreen;
     Device.setFullscreen(_fullscreen);
@@ -252,6 +390,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _fullscreen ? _toggleFullscreen() : Navigator.of(context).maybePop();
     } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyC && e.subtitleTracks.isNotEmpty) {
       _toggleSubtitles();
+    } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyM) {
+      _toggleMute();
+    } else if (key == LogicalKeyboardKey.comma || key == LogicalKeyboardKey.period) {
+      _step(key == LogicalKeyboardKey.period);
+    } else if (key == LogicalKeyboardKey.equal || key == LogicalKeyboardKey.add || key == LogicalKeyboardKey.numpadAdd) {
+      _zoomBy(1.25);
+    } else if (key == LogicalKeyboardKey.minus || key == LogicalKeyboardKey.numpadSubtract) {
+      _zoomBy(0.8);
+    } else if (k is KeyDownEvent && (key == LogicalKeyboardKey.digit0 || key == LogicalKeyboardKey.numpad0)) {
+      _zoomBy(0);
     } else {
       return KeyEventResult.ignored;
     }
@@ -287,7 +435,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (mounted) _poke();
   }
 
-  void _tracks() => _openSheet((_) => TracksSheet(engine: e));
+  void _tracks() => _openSheet((_) => TracksSheet(engine: e, onAddFile: _addSubtitleFile, onAutoSync: _cues == null ? null : _autoSync, status: _syncStatus));
 
   /// The rest of the folder or group this video was opened from.
   void _upNext() => _openSheet(
@@ -349,11 +497,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final top = math.max(size.height * 0.12, math.max(mq.systemGestureInsets.top, mq.viewPadding.top) + 32);
     final bottom = math.max(size.height * 0.10, math.max(mq.systemGestureInsets.bottom, mq.viewPadding.bottom) + 24);
     final side = math.max(mq.systemGestureInsets.left, mq.systemGestureInsets.right) + 16;
-    if (p.dy < top || p.dy > size.height - bottom || p.dx < side || p.dx > w - side) {
+    if (_pinch || p.dy < top || p.dy > size.height - bottom || p.dx < side || p.dx > w - side) {
       _drag = null;
       return;
     }
-    if (axis == Axis.horizontal) {
+    if (_zoom > 1) {
+      _drag = _Drag.pan; // zoomed in: dragging looks around the picture
+    } else if (axis == Axis.horizontal) {
       _drag = _Drag.seek;
       _dragStartX = d.localPosition.dx;
       _seekBase = _seekTo = e.position.value;
@@ -364,7 +514,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _dragUpdate(DragUpdateDetails d) {
     final size = context.size!;
+    if (_pinch) _drag = null;
     switch (_drag) {
+      case _Drag.pan:
+        _setZoom(_zoom, _pan + Offset(d.delta.dx / (size.width * _zoom), d.delta.dy / (size.height * _zoom)));
       case _Drag.seek:
         // A full swipe across the screen moves two minutes, or the whole video if shorter.
         final span = e.duration < const Duration(minutes: 2) ? e.duration : const Duration(minutes: 2);
@@ -473,12 +626,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
               _poke();
             },
           ),
+        _Btn(
+          icon: e.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+          label: e.muted ? 'Sound on${Device.isDesktop ? ' (M)' : ''}' : 'Mute${Device.isDesktop ? ' (M)' : ''}',
+          onTap: () {
+            _toggleMute();
+            _poke();
+          },
+        ),
         _SpeedChip(rate: e.rate, onTap: _speed),
         _Btn(
           icon: Icons.aspect_ratio_rounded,
           label: 'Screen fit',
           onTap: () {
             _cycleFit();
+            _poke();
+          },
+        ),
+        _Btn(
+          icon: Icons.filter_frames_rounded,
+          label: 'Frame by frame',
+          onTap: () {
+            _toggleFrames();
             _poke();
           },
         ),
@@ -506,6 +675,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
       showPrevNext: widget.items.length > 1,
       title: roomy ? item.name : null,
       tools: tools,
+      previewUri: item.uri,
+      frames: _frames
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _Btn(icon: Icons.chevron_left_rounded, label: 'Previous frame${Device.isDesktop ? ' (,)' : ''}', onTap: () => _step(false)),
+                _Btn(icon: Icons.photo_camera_outlined, label: 'Save this frame as a picture', onTap: _saveFrame),
+                _Btn(icon: Icons.chevron_right_rounded, label: 'Next frame${Device.isDesktop ? ' (.)' : ''}', onTap: () => _step(true)),
+                TextButton(onPressed: _toggleFrames, child: const Text('Done')),
+              ],
+            )
+          : null,
     );
 
     // Computer: keys, mouse movement shows the controls (the pointer hides with them), wheel changes volume.
@@ -518,54 +699,87 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onHover: (_) => _ui ? _armHide() : _poke(),
         child: Listener(
           onPointerSignal: (s) {
-            if (s is PointerScrollEvent) {
+            if (s is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
+              _zoomBy(math.exp(-s.scrollDelta.dy / 500)); // Ctrl + wheel zooms the picture
+            } else if (s is PointerScrollEvent) {
               _setVolume(_volume - s.scrollDelta.dy / 1000);
               _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume);
             }
           },
           child: Scaffold(
             backgroundColor: Tokens.stage,
-            body: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _ui ? setState(() => _ui = false) : _poke(),
-              onDoubleTapDown: gestures ? (d) => _tapX = d.localPosition.dx : null,
-              onDoubleTap: gestures
-                  ? () {
-                      if (Device.isDesktop) return _toggleFullscreen(); // double-click means full screen on a computer
-                      final w = context.size!.width, x = _tapX ?? w / 2;
-                      if (x < w / 3) {
-                        _skipBy(false);
-                      } else if (x > w * 2 / 3) {
-                        _skipBy(true);
-                      } else {
-                        e.playOrPause();
-                      }
-                    }
-                  : null,
-              onHorizontalDragStart: gestures ? (d) => _dragStart(d, Axis.horizontal) : null,
-              onHorizontalDragUpdate: gestures ? _dragUpdate : null,
-              onHorizontalDragEnd: gestures ? _dragEnd : null,
-              onVerticalDragStart: gestures ? (d) => _dragStart(d, Axis.vertical) : null,
-              onVerticalDragUpdate: gestures ? _dragUpdate : null,
-              onVerticalDragEnd: gestures ? _dragEnd : null,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  e.buildView(look: look, fit: fit),
-                  if (e.buffering) const Center(child: CircularProgressIndicator()),
-                  if (_skip != null) _SkipFx(event: _skip!, style: store.get(S.skipAnimation)),
-                  if (_hint != null) Center(child: _HintPill(hint: _hint!)),
-                  if (e.error != null) _ErrorBanner(message: e.error!, onClose: e.dismissError),
-                  AnimatedOpacity(
-                    opacity: _ui ? 1 : 0,
-                    duration: st.fade,
-                    child: IgnorePointer(
-                      ignoring: !_ui,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          // Soft shade so white controls stay readable on bright scenes.
-                          const DecoratedBox(
+            // The controls sit beside the video's tap and swipe area, not inside it: taps on buttons and drags on the
+            // progress bar never count as double-taps or volume and brightness swipes.
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                Listener(
+                  onPointerDown: _fingerDown,
+                  onPointerMove: _fingerMove,
+                  onPointerUp: _fingerUp,
+                  onPointerCancel: _fingerUp,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _ui ? setState(() => _ui = false) : _poke(),
+                    onDoubleTapDown: gestures ? (d) => _tapX = d.localPosition.dx : null,
+                    onDoubleTap: gestures
+                        ? () {
+                            if (Device.isDesktop) return _toggleFullscreen(); // double-click means full screen on a computer
+                            final w = context.size!.width, x = _tapX ?? w / 2;
+                            if (x < w / 3) {
+                              _skipBy(false);
+                            } else if (x > w * 2 / 3) {
+                              _skipBy(true);
+                            } else {
+                              e.playOrPause();
+                            }
+                          }
+                        : null,
+                    onHorizontalDragStart: gestures ? (d) => _dragStart(d, Axis.horizontal) : null,
+                    onHorizontalDragUpdate: gestures ? _dragUpdate : null,
+                    onHorizontalDragEnd: gestures ? _dragEnd : null,
+                    onVerticalDragStart: gestures ? (d) => _dragStart(d, Axis.vertical) : null,
+                    onVerticalDragUpdate: gestures ? _dragUpdate : null,
+                    onVerticalDragEnd: gestures ? _dragEnd : null,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        e.buildView(look: look, fit: fit),
+                        if (e.buffering) const Center(child: CircularProgressIndicator()),
+                        if (_skip != null) _SkipFx(event: _skip!, style: store.get(S.skipAnimation)),
+                        if (_hint != null) Center(child: _HintPill(hint: _hint!)),
+                      ],
+                    ),
+                  ),
+                ),
+                if (e.error != null) _ErrorBanner(message: e.error!, onClose: e.dismissError),
+                if (_zoom > 1.001)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: Tokens.pad * 5),
+                        child: Glass(
+                          child: TextButton.icon(
+                            onPressed: () => _zoomBy(0),
+                            icon: const Icon(Icons.zoom_out_map_rounded),
+                            label: Text('${_zoom.toStringAsFixed(1)}× · Back to normal size'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                AnimatedOpacity(
+                  opacity: _ui ? 1 : 0,
+                  duration: st.fade,
+                  child: IgnorePointer(
+                    ignoring: !_ui,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        // Soft shade so white controls stay readable on bright scenes. Not a touch target.
+                        const IgnorePointer(
+                          child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
@@ -575,69 +789,69 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               ),
                             ),
                           ),
-                          SafeArea(
-                            child: Padding(
-                              padding: const EdgeInsets.all(Tokens.pad),
-                              child: _locked
-                                  ? Align(
-                                      alignment: Alignment.centerRight,
-                                      child: Glass(
-                                        child: _Btn(icon: Icons.lock_rounded, label: 'Unlock controls', onTap: () => setState(() => _locked = false)),
-                                      ),
-                                    )
-                                  : Column(
-                                      children: [
-                                        top ? bar : topRow,
-                                        Expanded(
-                                          child: store.get(S.sideSliders)
-                                              ? Row(
-                                                  children: [
+                        ),
+                        SafeArea(
+                          child: Padding(
+                            padding: const EdgeInsets.all(Tokens.pad),
+                            child: _locked
+                                ? Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Glass(
+                                      child: _Btn(icon: Icons.lock_rounded, label: 'Unlock controls', onTap: () => setState(() => _locked = false)),
+                                    ),
+                                  )
+                                : Column(
+                                    children: [
+                                      top ? bar : topRow,
+                                      Expanded(
+                                        child: store.get(S.sideSliders)
+                                            ? Row(
+                                                children: [
+                                                  _SideSlider(
+                                                    icon: _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                                                    label: 'Volume',
+                                                    value: _volume,
+                                                    onChanged: (v) {
+                                                      _setVolume(v);
+                                                      _poke();
+                                                    },
+                                                  ),
+                                                  const Spacer(),
+                                                  if (_canBrightness)
                                                     _SideSlider(
-                                                      icon: _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                                                      label: 'Volume',
-                                                      value: _volume,
+                                                      icon: Icons.light_mode_rounded,
+                                                      label: 'Brightness',
+                                                      value: _brightness,
                                                       onChanged: (v) {
-                                                        _setVolume(v);
+                                                        _setBrightness(v);
                                                         _poke();
                                                       },
                                                     ),
-                                                    const Spacer(),
-                                                    if (_canBrightness)
-                                                      _SideSlider(
-                                                        icon: Icons.light_mode_rounded,
-                                                        label: 'Brightness',
-                                                        value: _brightness,
-                                                        onChanged: (v) {
-                                                          _setBrightness(v);
-                                                          _poke();
-                                                        },
-                                                      ),
-                                                  ],
-                                                )
-                                              : const SizedBox(),
-                                        ),
-                                        if (_resumedAt != null)
-                                          Padding(
-                                            padding: const EdgeInsets.only(bottom: Tokens.gap),
-                                            child: _ResumePill(
-                                              at: _resumedAt!,
-                                              onStartOver: () {
-                                                e.seek(Duration.zero);
-                                                setState(() => _resumedAt = null);
-                                              },
-                                            ),
+                                                ],
+                                              )
+                                            : const SizedBox(),
+                                      ),
+                                      if (_resumedAt != null)
+                                        Padding(
+                                          padding: const EdgeInsets.only(bottom: Tokens.gap),
+                                          child: _ResumePill(
+                                            at: _resumedAt!,
+                                            onStartOver: () {
+                                              e.seek(Duration.zero);
+                                              setState(() => _resumedAt = null);
+                                            },
                                           ),
-                                        top ? topRow : bar,
-                                      ],
-                                    ),
-                            ),
+                                        ),
+                                      top ? topRow : bar,
+                                    ],
+                                  ),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -812,6 +1026,8 @@ class _StageBar extends StatelessWidget {
     required this.showPrevNext,
     required this.title,
     required this.tools,
+    this.previewUri,
+    this.frames,
   });
   final PlaybackEngine engine;
   final AppStore store;
@@ -821,6 +1037,8 @@ class _StageBar extends StatelessWidget {
   final bool showPrevNext;
   final String? title; // null: the title is in the top row and the tools get their own row
   final Widget tools;
+  final String? previewUri; // the video, for pictures above the progress bar while seeking
+  final Widget? frames; // frame-by-frame controls in place of the play controls
 
   @override
   Widget build(BuildContext context) {
@@ -874,17 +1092,21 @@ class _StageBar extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            PlayerTimeline(engine: e, store: store, onScrub: onUse, curved: curved),
+            PlayerTimeline(engine: e, store: store, onScrub: onUse, curved: curved, previewUri: previewUri),
             Row(
               children: [
                 Expanded(
                   child: title == null ? const SizedBox() : _TitleBlock(title: title!, engine: e),
                 ),
-                if (showPrevNext) _Btn(icon: Icons.skip_previous_rounded, label: 'Previous video', onTap: onPrev),
-                _Btn(icon: back, label: 'Back $skip seconds', onTap: () => onSkip(false)),
-                play,
-                _Btn(icon: fwd, label: 'Forward $skip seconds', onTap: () => onSkip(true)),
-                if (showPrevNext) _Btn(icon: Icons.skip_next_rounded, label: 'Next video', onTap: onNext),
+                if (frames != null)
+                  frames!
+                else ...[
+                  if (showPrevNext) _Btn(icon: Icons.skip_previous_rounded, label: 'Previous video', onTap: onPrev),
+                  _Btn(icon: back, label: 'Back $skip seconds', onTap: () => onSkip(false)),
+                  play,
+                  _Btn(icon: fwd, label: 'Forward $skip seconds', onTap: () => onSkip(true)),
+                  if (showPrevNext) _Btn(icon: Icons.skip_next_rounded, label: 'Next video', onTap: onNext),
+                ],
                 Expanded(
                   child: title == null
                       ? const SizedBox()
@@ -904,11 +1126,12 @@ class _StageBar extends StatelessWidget {
 }
 
 class PlayerTimeline extends StatefulWidget {
-  const PlayerTimeline({super.key, required this.engine, required this.store, required this.onScrub, required this.curved});
+  const PlayerTimeline({super.key, required this.engine, required this.store, required this.onScrub, required this.curved, this.previewUri});
   final PlaybackEngine engine;
   final AppStore store;
   final VoidCallback onScrub;
   final bool curved;
+  final String? previewUri; // a video: show its picture above the playhead while seeking
   @override
   State<PlayerTimeline> createState() => _PlayerTimelineState();
 }
@@ -916,16 +1139,100 @@ class PlayerTimeline extends StatefulWidget {
 class _PlayerTimelineState extends State<PlayerTimeline> {
   double? _drag; // ms while the finger is down, so the thumb doesn't jump back to the playhead
 
+  // seek preview: one picture request at a time, the newest wanted second next
+  final _portal = OverlayPortalController();
+  final _link = LayerLink();
+  final _pictures = <int, Uint8List?>{};
+  int? _want, _shown;
+  bool _loading = false;
+
+  void _scrubTo(double ms) {
+    setState(() => _drag = ms);
+    widget.onScrub();
+    if (widget.previewUri == null) return;
+    _want = ms ~/ 1000;
+    if (!_portal.isShowing) _portal.show();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final uri = widget.previewUri, want = _want;
+    if (_loading || uri == null || want == null) return;
+    if (_pictures.containsKey(want)) {
+      if (_pictures[want] != null) setState(() => _shown = want);
+      return;
+    }
+    _loading = true;
+    final pic = await Device.frameAt(uri, Duration(seconds: want));
+    _loading = false;
+    if (!mounted || uri != widget.previewUri) return;
+    if (_pictures.length > 120) _pictures.remove(_pictures.keys.first);
+    _pictures[want] = pic;
+    if (pic != null) setState(() => _shown = want);
+    if (_want != want) _load();
+  }
+
+  @override
+  void didUpdateWidget(PlayerTimeline old) {
+    super.didUpdateWidget(old);
+    if (old.previewUri != widget.previewUri) {
+      _pictures.clear();
+      _shown = null;
+    }
+  }
+
   void _seekFrom(double x, double width, double max) {
     final pad = _ArcPainter.pad;
     final f = ((x - pad) / (width - pad * 2)).clamp(0.0, 1.0);
-    setState(() => _drag = f * max);
-    widget.onScrub();
+    _scrubTo(f * max);
   }
 
   void _commit() {
     if (_drag != null) widget.engine.seek(Duration(milliseconds: _drag!.round()));
-    setState(() => _drag = null);
+    setState(() => (_drag = null, _want = null));
+    _portal.hide();
+  }
+
+  /// The picture and time that float above the playhead while seeking.
+  Widget _preview(double frac, double width, Duration at) {
+    final pic = _shown == null ? null : _pictures[_shown];
+    final t = Theme.of(context);
+    const w = Tokens.previewWidth, pad = _ArcPainter.pad;
+    return CompositedTransformFollower(
+      link: _link,
+      targetAnchor: Alignment.topLeft,
+      followerAnchor: Alignment.bottomCenter,
+      offset: Offset((pad + frac * (width - pad * 2)).clamp(w / 2, math.max(w / 2, width - w / 2)), -Tokens.gap),
+      child: IgnorePointer(
+        child: SizedBox(
+          width: w,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (pic != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(Tokens.radiusSm),
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(color: Colors.black),
+                    child: Image.memory(pic, width: w, fit: BoxFit.contain, gaplessPlayback: true),
+                  ),
+                ),
+              const SizedBox(height: Tokens.gap / 2),
+              DecoratedBox(
+                decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(Tokens.radiusSm)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Tokens.gap, vertical: Tokens.gap / 2),
+                  child: Text(
+                    formatTime(at),
+                    style: t.textTheme.labelLarge?.copyWith(color: Colors.white, fontFeatures: const [FontFeature.tabularFigures()]),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -975,21 +1282,22 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
                 value: v,
                 max: max > 0 ? max : 1,
                 semanticFormatterCallback: (x) => formatTime(Duration(milliseconds: x.round())),
-                onChanged: max > 0
-                    ? (x) {
-                        setState(() => _drag = x);
-                        widget.onScrub();
-                      }
-                    : null,
+                onChanged: max > 0 ? _scrubTo : null,
                 onChangeEnd: (x) {
-                  widget.engine.seek(Duration(milliseconds: x.round()));
-                  setState(() => _drag = null);
+                  _drag = x;
+                  _commit();
                 },
               );
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            track,
+            LayoutBuilder(
+              builder: (context, c) => OverlayPortal(
+                controller: _portal,
+                overlayChildBuilder: (_) => _preview(frac, c.maxWidth, now),
+                child: CompositedTransformTarget(link: _link, child: track),
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: Tokens.gap),
               child: Row(
@@ -1257,8 +1565,11 @@ class _Btn extends StatelessWidget {
 
 /// The single Audio & subtitles chooser: audio track, subtitle track, second subtitle, and sync.
 class TracksSheet extends StatelessWidget {
-  const TracksSheet({super.key, required this.engine});
+  const TracksSheet({super.key, required this.engine, this.onAddFile, this.onAutoSync, this.status});
   final PlaybackEngine engine;
+  final VoidCallback? onAddFile; // pick a subtitle file
+  final VoidCallback? onAutoSync; // sync the added file with the speech again
+  final ValueListenable<String?>? status; // what auto sync is doing or found
 
   @override
   Widget build(BuildContext context) {
@@ -1299,6 +1610,16 @@ class TracksSheet extends StatelessWidget {
                   for (final s in e.subtitleTracks) RadioRow(s.label, e.subtitleId == s.id, () => e.selectSubtitle(s.id), detail: s.detail),
                   sync('Subtitle sync', e.subtitleDelay, e.setSubtitleDelay),
                 ],
+                if (onAddFile != null)
+                  ListTile(
+                    leading: const Icon(Icons.note_add_outlined),
+                    title: const Text('Add a subtitle file'),
+                    subtitle: const Text('SRT, VTT, ASS or SSA. Timed to the speech automatically.'),
+                    onTap: onAddFile,
+                  ),
+                if (onAutoSync != null)
+                  ListTile(leading: const Icon(Icons.auto_fix_high_rounded), title: const Text('Sync with the speech again'), onTap: onAutoSync),
+                if (status != null) ValueListenableBuilder(valueListenable: status!, builder: (_, s, _) => s == null ? const SizedBox() : Note(s)),
                 if (e.subtitleId != null && second.isNotEmpty) ...[
                   const SectionHeader('Second subtitle', icon: Icons.subtitles_outlined),
                   RadioRow('None', e.secondarySubtitleId == null, () => e.selectSecondarySubtitle(null)),

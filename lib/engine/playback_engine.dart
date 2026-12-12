@@ -141,6 +141,22 @@ abstract class PlaybackEngine extends ChangeNotifier {
   Future<void> setAudioDelay(Duration d);
   Future<void> setSubtitleDelay(Duration d);
 
+  bool get muted;
+  Future<void> setMuted(bool on);
+
+  /// Enlarges the picture by [zoom] (1 = normal) around its centre moved by [pan] (fractions of the picture, -0.5…0.5).
+  /// Resets to normal for each new file.
+  Future<void> setZoom(double zoom, Offset pan);
+
+  /// Pauses and shows the next (or previous) single frame.
+  Future<void> frameStep({required bool forward});
+
+  /// The current frame as a PNG, without subtitles; null if there is no picture.
+  Future<Uint8List?> snapshot();
+
+  /// Adds a subtitle file's [text] (SRT, VTT, ASS…) as a track and turns it on.
+  Future<void> addSubtitle(String text, {required String title});
+
   /// The video surface, with subtitles drawn on it.
   Widget buildView({required SubtitleLook look, required BoxFit fit});
 }

@@ -50,6 +50,36 @@ class _LibraryScreenState extends State<LibraryScreen> {
     super.initState();
     _life;
     lib.init();
+    Device.onOpened(_playOpened);
+    Device.takeOpened().then((f) {
+      if (f != null) WidgetsBinding.instance.addPostFrameCallback((_) => _playOpened(f));
+    });
+  }
+
+  /// A file opened from a file manager or Explorer: play it straight away, on top of whatever was showing.
+  void _playOpened(OpenedFile f) {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    f.audio ? _playSong(f.uri, f.name) : _playVideo(f.uri, f.name);
+  }
+
+  void _playVideo(String uri, String name) =>
+      play(context, [VideoItem(id: -1, uri: uri, name: name, folder: '', duration: Duration.zero, size: 0, width: 0, height: 0)], 0);
+
+  void _playSong(String uri, String name) {
+    final title = name.contains('.') ? name.substring(0, name.lastIndexOf('.')) : name;
+    widget.music.play([
+      SongItem(id: -1, uri: uri, title: title, artist: 'Unknown artist', album: 'Unknown album', albumId: 0, duration: Duration.zero, size: 0),
+    ], 0);
+    openNowPlaying(context, widget.music);
+  }
+
+  Future<void> _openSong() async {
+    final f = await FilePicker.pickFile(
+      type: FileType.audio,
+      androidOptions: const FilePickerAndroidOptions(safOptions: AndroidSAFOptions(copyToCache: false)),
+    );
+    if (f != null && mounted) _playSong(f.uri.toString(), f.name);
   }
 
   @override
@@ -61,13 +91,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _openFile() async {
     // Read in place (content:// address); copying a whole video into the cache costs space and time.
-    final files = await FilePicker.pickFiles(
+    final f = await FilePicker.pickFile(
       type: FileType.video,
       androidOptions: const FilePickerAndroidOptions(safOptions: AndroidSAFOptions(copyToCache: false)),
     );
-    if (files.isEmpty || !mounted) return;
-    final f = files.first;
-    play(context, [VideoItem(id: -1, uri: f.uri.toString(), name: f.name, folder: '', duration: Duration.zero, size: 0, width: 0, height: 0)], 0);
+    if (f != null && mounted) _playVideo(f.uri.toString(), f.name);
   }
 
   void play(BuildContext context, List<VideoItem> items, int index) {
@@ -179,6 +207,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             if (_tab == 3 && lib.access == true) IconButton(tooltip: 'Auto groups', icon: const Icon(Icons.auto_awesome_rounded), onPressed: _autoGroups),
             if (_tab < 2 || _tab == 3) IconButton(tooltip: 'Open a file', icon: const Icon(Icons.folder_open_rounded), onPressed: _openFile),
+            if (_tab == 2) IconButton(tooltip: 'Open a song file', icon: const Icon(Icons.folder_open_rounded), onPressed: _openSong),
             const SizedBox(width: Tokens.gap),
           ],
         ),
@@ -390,9 +419,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
               label: const Text('New group'),
             ),
           ],
-          if (_tab != 2 && _tab != 4) ...[
+          if (_tab != 4) ...[
             const SizedBox(width: Tokens.pad),
-            OutlinedButton.icon(onPressed: _openFile, icon: const Icon(Icons.folder_open_rounded), label: const Text('Open a file')),
+            OutlinedButton.icon(onPressed: _tab == 2 ? _openSong : _openFile, icon: const Icon(Icons.folder_open_rounded), label: const Text('Open a file')),
           ],
         ],
       ),

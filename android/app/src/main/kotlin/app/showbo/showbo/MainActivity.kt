@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
+import android.provider.OpenableColumns
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
@@ -23,6 +25,10 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val io = Executors.newFixedThreadPool(3)
     private val analyser = Executors.newSingleThreadExecutor() // own thread: never waits behind cover-art loading
+    private val previewer = Executors.newSingleThreadExecutor()
+    private var preview: Pair<String, MediaMetadataRetriever>? = null // kept open while scrubbing the same video
+    private var channel: MethodChannel? = null
+    private var opened: Map<String, Any?>? = null // a file another app asked us to open, until Flutter takes it
     private var pendingAccess: MethodChannel.Result? = null
     private var pendingDelete: MethodChannel.Result? = null
     private var deleteUris: List<Uri> = emptyList()
@@ -39,11 +45,24 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "showbo/device")
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "showbo/device").also { this.channel = it }
+        opened = openedFile(intent)
         MediaService.listener = { action, pos -> runOnUiThread { channel.invokeMethod("mediaAction", mapOf("action" to action, "position" to pos)) } }
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "filesDir" -> result.success(filesDir.absolutePath) // app-private, removed on uninstall
+                "takeOpened" -> {
+                    result.success(opened)
+                    opened = null
+                }
+                "frameAt" -> {
+                    val uri = call.argument<String>("uri")!!
+                    val ms = call.argument<Number>("ms")!!.toLong()
+                    previewer.execute {
+                        val b = runCatching { frameAt(uri, ms) }.getOrNull()
+                        runOnUiThread { result.success(b) }
+                    }
+                }
                 "hasAccess" -> result.success(hasAccess(call.argument<String>("kind") ?: "video"))
                 "requestAccess" -> {
                     val missing = listOf("video", "audio").filterNot { hasAccess(it) }.map(::permissionFor).distinct()
@@ -73,7 +92,7 @@ class MainActivity : FlutterActivity() {
                     val uri = Uri.parse(call.argument<String>("uri")!!)
                     val gen = ++Spectrum.generation
                     analyser.execute {
-                        val data = Spectrum.analyse(this, uri, gen)
+                        val data = Spectrum.analyse(this, uri, gen, if (call.argument<Boolean>("long") == true) Spectrum.MAX_US_LONG else Spectrum.MAX_US)
                         runOnUiThread { result.success(data?.let { mapOf("fps" to Spectrum.FPS, "bands" to Spectrum.BANDS, "data" to it) }) }
                     }
                 }
@@ -132,7 +151,35 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** "Open with ShowBo" from a file manager, gallery or browser download list. */
+    private fun openedFile(i: Intent?): Map<String, Any?>? {
+        val uri = i?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return null
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Video"
+        return mapOf("uri" to uri.toString(), "name" to name, "type" to (i.type ?: contentResolver.getType(uri) ?: ""))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val f = openedFile(intent) ?: return
+        channel?.invokeMethod("opened", f)
+    }
+
+    /** A small picture of the video at [ms], for the preview above the progress bar (nearest key frame: fast). */
+    private fun frameAt(uri: String, ms: Long): ByteArray? {
+        val r = preview?.takeIf { it.first == uri }?.second ?: MediaMetadataRetriever().also {
+            preview?.second?.release()
+            it.setDataSource(this, Uri.parse(uri))
+            preview = uri to it
+        }
+        val bmp = if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+        else r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { Bitmap.createScaledBitmap(it, 320, 320 * it.height / maxOf(1, it.width), true) }
+        return bmp?.let { b -> ByteArrayOutputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 75, it); it.toByteArray() } }
+    }
+
     override fun onDestroy() {
+        previewer.execute { preview?.second?.release() }
         MediaService.listener = null
         MediaService.stop(this) // the app is closed: nothing is left to play
         super.onDestroy()

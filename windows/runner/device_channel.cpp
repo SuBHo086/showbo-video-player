@@ -221,6 +221,8 @@ Props ReadProps(const std::wstring& path) {
   return p;
 }
 
+std::vector<uint8_t> Encode(IWICImagingFactory* wic, IWICBitmapSource* src, REFGUID container);
+
 // Thumbnails and covers as PNG, from Windows' own thumbnail cache. Only real pictures: no generic file icons.
 std::vector<uint8_t> Picture(const std::wstring& path, int w, int h) {
   ComPtr<IShellItemImageFactory> f;
@@ -230,18 +232,27 @@ std::vector<uint8_t> Picture(const std::wstring& path, int w, int h) {
   std::vector<uint8_t> out;
   ComPtr<IWICImagingFactory> wic;
   ComPtr<IWICBitmap> src;
+  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+      SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapIgnoreAlpha, &src))) {
+    out = Encode(wic.Get(), src.Get(), GUID_ContainerFormatPng);
+  }
+  DeleteObject(bmp);
+  return out;
+}
+
+// A picture as PNG or JPEG bytes (24-bit colour).
+std::vector<uint8_t> Encode(IWICImagingFactory* wic, IWICBitmapSource* src, REFGUID container) {
+  std::vector<uint8_t> out;
   ComPtr<IWICFormatConverter> conv;
   ComPtr<IStream> stream;
   ComPtr<IWICBitmapEncoder> enc;
   ComPtr<IWICBitmapFrameEncode> frame;
   UINT bw = 0, bh = 0;
   WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
-  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
-      SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapIgnoreAlpha, &src)) &&
-      SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
-      SUCCEEDED(conv->Initialize(src.Get(), GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+  if (SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+      SUCCEEDED(conv->Initialize(src, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
       SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
-      SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) &&
+      SUCCEEDED(wic->CreateEncoder(container, nullptr, &enc)) &&
       SUCCEEDED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
       SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
       SUCCEEDED(conv->GetSize(&bw, &bh)) && SUCCEEDED(frame->SetSize(bw, bh)) &&
@@ -255,15 +266,95 @@ std::vector<uint8_t> Picture(const std::wstring& path, int w, int h) {
       GlobalUnlock(mem);
     }
   }
-  DeleteObject(bmp);
   return out;
 }
+
+// The seek preview: a small JPEG of the video near [ms] (the key frame at or before it, which is quick to reach).
+// Keeps the file open between calls while the user scrubs the same video. Used from one worker thread only.
+class Previewer {
+ public:
+  std::vector<uint8_t> FrameAt(const std::wstring& path, int64_t ms) {
+    if (path != path_ && !Open(path)) return {};
+    PROPVARIANT at;
+    InitPropVariantFromInt64(ms * 10000, &at);
+    const HRESULT hr = reader_->SetCurrentPosition(GUID_NULL, at);
+    PropVariantClear(&at);
+    if (FAILED(hr)) return {};
+    const DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    for (int tries = 0; tries < 50; tries++) {
+      DWORD flags = 0;
+      ComPtr<IMFSample> s;
+      if (FAILED(reader_->ReadSample(video, 0, nullptr, &flags, nullptr, &s)) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) return {};
+      if (s) return Picture(s.Get());
+    }
+    return {};
+  }
+
+ private:
+  bool Open(const std::wstring& path) {
+    path_.clear();
+    reader_.Reset();
+    ComPtr<IMFAttributes> attrs;
+    ComPtr<IMFMediaType> want, got;
+    const DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    if (FAILED(MFCreateAttributes(&attrs, 1)) || FAILED(attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
+        FAILED(MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &reader_))) {
+      return false;
+    }
+    reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    reader_->SetStreamSelection(video, TRUE);
+    MFCreateMediaType(&want);
+    want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    want->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    if (FAILED(reader_->SetCurrentMediaType(video, nullptr, want.Get())) || FAILED(reader_->GetCurrentMediaType(video, &got)) ||
+        FAILED(MFGetAttributeSize(got.Get(), MF_MT_FRAME_SIZE, &w_, &h_)) || !w_ || !h_) {
+      reader_.Reset();
+      return false;
+    }
+    stride_ = static_cast<INT32>(MFGetAttributeUINT32(got.Get(), MF_MT_DEFAULT_STRIDE, w_ * 4));
+    path_ = path;
+    return true;
+  }
+
+  std::vector<uint8_t> Picture(IMFSample* s) {
+    ComPtr<IMFMediaBuffer> b;
+    BYTE* data = nullptr;
+    DWORD len = 0;
+    if (FAILED(s->ConvertToContiguousBuffer(&b)) || FAILED(b->Lock(&data, nullptr, &len))) return {};
+    const UINT pitch = static_cast<UINT>(std::abs(stride_));
+    std::vector<uint8_t> top(static_cast<size_t>(w_) * 4 * h_);
+    if (len >= pitch * h_ && pitch >= w_ * 4) {  // copy rows top-down (RGB frames are often stored bottom-up)
+      for (UINT y = 0; y < h_; y++) {
+        const UINT from = stride_ < 0 ? h_ - 1 - y : y;
+        memcpy(&top[static_cast<size_t>(y) * w_ * 4], data + static_cast<size_t>(from) * pitch, w_ * 4);
+      }
+    }
+    b->Unlock();
+    if (len < pitch * h_) return {};
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bmp;
+    ComPtr<IWICBitmapScaler> scaler;
+    const UINT tw = std::min<UINT>(320, w_), th = std::max<UINT>(1, h_ * tw / w_);
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateBitmapFromMemory(w_, h_, GUID_WICPixelFormat32bppBGR, w_ * 4, static_cast<UINT>(top.size()), top.data(), &bmp)) ||
+        FAILED(wic->CreateBitmapScaler(&scaler)) || FAILED(scaler->Initialize(bmp.Get(), tw, th, WICBitmapInterpolationModeFant))) {
+      return {};
+    }
+    return Encode(wic.Get(), scaler.Get(), GUID_ContainerFormatJpeg);
+  }
+
+  std::wstring path_;
+  ComPtr<IMFSourceReader> reader_;
+  UINT32 w_ = 0, h_ = 0;
+  INT32 stride_ = 0;
+};
 
 // ---------------------------------------------------------------- music analysis (same as Spectrum.kt)
 
 constexpr int kFps = 30, kBands = 32, kN = 1024;
 constexpr double kPi = 3.14159265358979323846;
-constexpr LONGLONG kMaxDuration = 30LL * 60 * 10000000;  // 30 min in 100 ns units
+constexpr LONGLONG kMaxDuration = 30LL * 60 * 10000000;       // songs: 30 min in 100 ns units
+constexpr LONGLONG kMaxDurationLong = 4LL * 3600 * 10000000;  // films, for subtitle auto sync
 
 void Fft(std::vector<double>& re, std::vector<double>& im) {
   const size_t n = re.size();
@@ -295,13 +386,13 @@ void Fft(std::vector<double>& re, std::vector<double>& im) {
 
 std::atomic<int> g_generation{0};  // a newer request cancels an older one
 
-std::optional<std::vector<uint8_t>> Analyse(const std::wstring& path, int gen) {
+std::optional<std::vector<uint8_t>> Analyse(const std::wstring& path, int gen, LONGLONG maxDuration) {
   ComPtr<IMFSourceReader> r;
   if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &r))) return std::nullopt;
   PROPVARIANT d;
   PropVariantInit(&d);
   if (SUCCEEDED(r->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &d)) &&
-      d.vt == VT_UI8 && static_cast<LONGLONG>(d.uhVal.QuadPart) > kMaxDuration) {
+      d.vt == VT_UI8 && static_cast<LONGLONG>(d.uhVal.QuadPart) > maxDuration) {
     return std::nullopt;
   }
   PropVariantClear(&d);
@@ -482,6 +573,16 @@ class Device : public std::enable_shared_from_this<Device> {
     io_.reset();
     analyser_.reset();
     slow_.reset();
+    preview_.reset();
+  }
+
+  // Another ShowBo started with a file (double-clicked in Explorer) handed it over: play it here.
+  void Opened(const std::wstring& path) {
+    channel_->InvokeMethod("opened", std::make_unique<EncodableValue>(EncodableMap{
+                                         {"uri", FileUri(path)},
+                                         {"name", Utf8(fs::path(path).filename().wstring())},
+                                         {"type", std::string()},
+                                     }));
   }
 
  private:
@@ -516,12 +617,26 @@ class Device : public std::enable_shared_from_this<Device> {
     return id >= 0 && id < static_cast<int64_t>(paths_.size()) ? paths_[static_cast<size_t>(id)] : std::wstring();
   }
 
-  // Every media file under the user's own media folders, like the phone's media index.
-  std::vector<fs::path> Scan(const std::set<std::wstring>& exts, std::initializer_list<const KNOWNFOLDERID*> roots) {
+  // Every media file on this PC, like the phone's media index: the user's own media folders on the Windows drive,
+  // and every other internal or USB drive (D:, E:…) in full, minus program, game and system folders.
+  std::vector<fs::path> Scan(const std::set<std::wstring>& exts, std::initializer_list<const KNOWNFOLDERID*> folders) {
+    static const std::set<std::wstring> kSkip = {L"windows", L"program files", L"program files (x86)", L"programdata", L"appdata",
+                                                 L"windowsapps", L"steamlibrary", L"steamapps", L"epic games", L"xboxgames",
+                                                 L"node_modules", L"$windows.~bt", L"$windows.~ws", L"recovery"};
+    std::vector<std::wstring> roots;
+    for (const auto* id : folders) roots.push_back(KnownFolder(*id));
+    wchar_t windir[MAX_PATH] = {};
+    GetWindowsDirectoryW(windir, MAX_PATH);
+    const DWORD drives = GetLogicalDrives();
+    for (int i = 0; i < 26; i++) {
+      if (!(drives & (1u << i))) continue;
+      const std::wstring root = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":\\";
+      const UINT type = GetDriveTypeW(root.c_str());
+      if ((type == DRIVE_FIXED || type == DRIVE_REMOVABLE) && towupper(windir[0]) != root[0]) roots.push_back(root);
+    }
     std::vector<fs::path> found;
     std::set<std::wstring> seen;
-    for (const auto* id : roots) {
-      const auto root = KnownFolder(*id);
+    for (const auto& root : roots) {
       if (root.empty()) continue;
       std::error_code ec;
       fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -529,6 +644,10 @@ class Device : public std::enable_shared_from_this<Device> {
         const auto attrs = GetFileAttributesW(it->path().c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) {
           if (it->is_directory(ec)) it.disable_recursion_pending();
+          continue;
+        }
+        if (it->is_directory(ec)) {
+          if (kSkip.count(Lower(it->path().filename().wstring()))) it.disable_recursion_pending();
           continue;
         }
         if (!it->is_regular_file(ec) || !exts.count(Lower(it->path().extension().wstring()))) continue;
@@ -624,10 +743,18 @@ class Device : public std::enable_shared_from_this<Device> {
     } else if (m == "spectrum") {
       const auto path = PathFromUri(StringArg(call, "uri"));
       const int gen = ++g_generation;
-      analyser_->Run([self, r, path, gen] {
-        auto data = Analyse(path, gen);
+      const LONGLONG max = BoolArg(call, "long") ? kMaxDurationLong : kMaxDuration;
+      analyser_->Run([self, r, path, gen, max] {
+        auto data = Analyse(path, gen, max);
         self->Answer(r, data ? EncodableValue(EncodableMap{{"fps", kFps}, {"bands", kBands}, {"data", std::move(*data)}})
                              : EncodableValue());
+      });
+    } else if (m == "frameAt") {
+      const auto path = PathFromUri(StringArg(call, "uri"));
+      const int64_t ms = IntArg(call, "ms");
+      preview_->Run([self, r, path, ms] {
+        auto jpg = self->previewer_.FrameAt(path, ms);
+        self->Answer(r, jpg.empty() ? EncodableValue() : EncodableValue(std::move(jpg)));
       });
     } else if (m == "mediaUpdate") {
       MediaUpdate(call);
@@ -822,6 +949,8 @@ class Device : public std::enable_shared_from_this<Device> {
   std::unique_ptr<Worker> io_ = std::make_unique<Worker>();
   std::unique_ptr<Worker> analyser_ = std::make_unique<Worker>();
   std::unique_ptr<Worker> slow_ = std::make_unique<Worker>();
+  std::unique_ptr<Worker> preview_ = std::make_unique<Worker>();
+  Previewer previewer_;  // only touched on preview_
   wm::SystemMediaTransportControls smtc_{nullptr};
   std::atomic<int64_t> shown_song_{-1};
   std::atomic<int> wanted_brightness_{-1};
@@ -839,10 +968,20 @@ void RegisterDeviceChannel(flutter::BinaryMessenger* messenger, HWND window) {
   g_device->Start();
 }
 
-bool HandleDeviceMessage(UINT message) {
-  if (message != kRunPending || !g_device) return false;
-  g_device->RunPending();
-  return true;
+bool HandleDeviceMessage(UINT message, LPARAM lparam) {
+  if (!g_device) return false;
+  if (message == kRunPending) {
+    g_device->RunPending();
+    return true;
+  }
+  if (message == WM_COPYDATA) {
+    const auto* cd = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (!cd || cd->dwData != kOpenFileMessage || !cd->lpData) return false;
+    const auto* text = static_cast<const wchar_t*>(cd->lpData);
+    g_device->Opened(std::wstring(text, wcsnlen(text, cd->cbData / sizeof(wchar_t))));
+    return true;
+  }
+  return false;
 }
 
 void ShutdownDeviceChannel() {

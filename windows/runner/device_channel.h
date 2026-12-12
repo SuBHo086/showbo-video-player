@@ -8,8 +8,12 @@
 // (media library, thumbnails, music analysis, media controls, recycle bin, volume, brightness), plus fullscreen.
 void RegisterDeviceChannel(flutter::BinaryMessenger* messenger, HWND window);
 
-// Runs work that background threads handed back to the UI thread. True if [message] was ours.
-bool HandleDeviceMessage(UINT message);
+// WM_COPYDATA tag: a second ShowBo passes the file it was started with (UTF-16 path) to the running one.
+constexpr ULONG_PTR kOpenFileMessage = 0x53484F57;  // "SHOW"
+
+// Runs work that background threads handed back to the UI thread, and files handed over by a second ShowBo.
+// True if [message] was ours.
+bool HandleDeviceMessage(UINT message, LPARAM lparam);
 
 // Restores screen brightness and stops background work before the window closes.
 void ShutdownDeviceChannel();
