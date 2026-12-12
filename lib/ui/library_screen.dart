@@ -759,8 +759,9 @@ class _PillNav extends StatelessWidget {
                         curve: Curves.easeOutCubic,
                         decoration: ShapeDecoration(
                           shape: const StadiumBorder(),
-                          color: i == index ? cs.primary.withValues(alpha: 0.18) : Colors.transparent,
-                          shadows: i == index && st.animate ? [BoxShadow(color: cs.primary.withValues(alpha: 0.35), blurRadius: 18)] : null,
+                          // Fade within the accent colour at a fixed blur: lerping to null/black shrank the glow into a bright flash.
+                          color: cs.primary.withValues(alpha: i == index ? 0.18 : 0),
+                          shadows: st.animate ? [BoxShadow(color: cs.primary.withValues(alpha: i == index ? 0.35 : 0), blurRadius: 18)] : null,
                         ),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,

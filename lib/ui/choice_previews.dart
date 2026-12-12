@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../store/app_store.dart';
@@ -91,10 +89,10 @@ class PlayerSketch extends StatelessWidget {
       color: Tokens.cream.withValues(alpha: alpha),
     );
     final progress = SizedBox(
-      height: 8,
+      height: curved ? 16 : 8,
       child: CustomPaint(
         painter: _Progress(accent, curved: curved),
-        size: const Size(double.infinity, 8),
+        size: Size(double.infinity, curved ? 16 : 8),
       ),
     );
     Widget transport({double scale = 1}) => Row(
@@ -174,21 +172,29 @@ class _Progress extends CustomPainter {
   final bool curved;
   @override
   void paint(Canvas canvas, Size size) {
+    // Same shape as the player's curved bar: one long arch, ends low, highest in the middle.
+    Offset at(double t) {
+      if (!curved) return Offset(t * size.width, size.height / 2);
+      final p0 = Offset(2, size.height - 2), p1 = Offset(size.width / 2, -size.height * 0.6), p2 = Offset(size.width - 2, size.height - 2);
+      final u = 1 - t;
+      return p0 * (u * u) + p1 * (2 * u * t) + p2 * (t * t);
+    }
+
     Path path(double to) {
-      final p = Path()..moveTo(0, size.height / 2);
-      for (var x = 0.0; x <= to; x += 1) {
-        p.lineTo(x, size.height / 2 + (curved ? math.sin(x / 6) * 2.5 : 0));
+      final p = Path()..moveTo(at(0).dx, at(0).dy);
+      for (var t = 0.02; t < to; t += 0.02) {
+        p.lineTo(at(t).dx, at(t).dy);
       }
-      return p;
+      return p..lineTo(at(to).dx, at(to).dy);
     }
 
     final stroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
-    canvas.drawPath(path(size.width), stroke..color = Tokens.cream.withValues(alpha: 0.35));
-    canvas.drawPath(path(size.width * 0.4), stroke..color = accent);
-    canvas.drawCircle(Offset(size.width * 0.4, size.height / 2 + (curved ? math.sin(size.width * 0.4 / 6) * 2.5 : 0)), 3.5, Paint()..color = accent);
+    canvas.drawPath(path(1), stroke..color = Tokens.cream.withValues(alpha: 0.35));
+    canvas.drawPath(path(0.4), stroke..color = accent);
+    canvas.drawCircle(at(0.4), 3.5, Paint()..color = accent);
   }
 
   @override

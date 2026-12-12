@@ -160,6 +160,8 @@ class ColorChooser extends StatefulWidget {
 class _ColorChooserState extends State<ColorChooser> {
   bool _custom = false;
   late final _hex = TextEditingController(text: _toHex(widget.value));
+  // Kept here, not re-read from the colour: white, grey and black have no hue, so re-reading snapped the slider back to 0.
+  late HSVColor _hsv = HSVColor.fromColor(widget.value);
 
   static String _toHex(Color c) => (c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase();
 
@@ -168,6 +170,7 @@ class _ColorChooserState extends State<ColorChooser> {
     super.didUpdateWidget(old);
     final h = _toHex(widget.value);
     if (_hex.text.toUpperCase() != h) _hex.text = h;
+    if (_hsv.toColor().toARGB32() != widget.value.toARGB32()) _hsv = HSVColor.fromColor(widget.value); // changed elsewhere
   }
 
   @override
@@ -179,7 +182,7 @@ class _ColorChooserState extends State<ColorChooser> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final hsv = HSVColor.fromColor(widget.value);
+    final hsv = _hsv;
     Widget swatch(Color c, {Widget? child, VoidCallback? onTap, String? label}) {
       final on = c.toARGB32() == widget.value.toARGB32() && child == null;
       return Semantics(
@@ -209,7 +212,14 @@ class _ColorChooserState extends State<ColorChooser> {
         Expanded(
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(trackHeight: 12, trackShape: _GradientTrack(track), thumbColor: cs.onSurface),
-            child: Slider(value: v, max: max, onChanged: (x) => widget.onChanged(make(x).toColor())),
+            child: Slider(
+              value: v,
+              max: max,
+              onChanged: (x) {
+                setState(() => _hsv = make(x));
+                widget.onChanged(_hsv.toColor());
+              },
+            ),
           ),
         ),
       ],
@@ -235,7 +245,13 @@ class _ColorChooserState extends State<ColorChooser> {
           ),
           if (_custom) ...[
             const SizedBox(height: Tokens.pad),
-            hsvSlider('Hue', hsv.hue, 360, [for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor()], (x) => hsv.withHue(x)),
+            hsvSlider('Hue', hsv.hue, 360, [for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor()], (x) {
+              // Hue on white, grey or black shows nothing: give it full colour so the slider visibly works.
+              var c = hsv.withHue(x);
+              if (c.saturation < 0.05) c = c.withSaturation(1);
+              if (c.value < 0.05) c = c.withValue(1);
+              return c;
+            }),
             hsvSlider('Richness', hsv.saturation, 1, [hsv.withSaturation(0).toColor(), hsv.withSaturation(1).toColor()], (x) => hsv.withSaturation(x)),
             hsvSlider('Brightness', hsv.value, 1, [Colors.black, hsv.withValue(1).toColor()], (x) => hsv.withValue(x).withAlpha(1)),
             Row(
