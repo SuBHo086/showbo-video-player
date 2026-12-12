@@ -1,0 +1,243 @@
+package app.showbo.showbo
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.app.ActivityManager
+import android.app.RecoverableSecurityException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Size
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+
+/** Device features Flutter has no built-in API for: the phone's video and music index, thumbnails and cover art, the music analyser, screen brightness, media volume, deleting on request. */
+class MainActivity : FlutterActivity() {
+    private val io = Executors.newFixedThreadPool(3)
+    private val analyser = Executors.newSingleThreadExecutor() // own thread: never waits behind cover-art loading
+    private var pendingAccess: MethodChannel.Result? = null
+    private var pendingDelete: MethodChannel.Result? = null
+    private var deleteUris: List<Uri> = emptyList()
+    private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    /** "video" or "audio": Android 13+ asks for each separately, older versions use one storage permission. */
+    private fun permissionFor(kind: String) = when {
+        Build.VERSION.SDK_INT < 33 -> Manifest.permission.READ_EXTERNAL_STORAGE
+        kind == "audio" -> Manifest.permission.READ_MEDIA_AUDIO
+        else -> Manifest.permission.READ_MEDIA_VIDEO
+    }
+
+    private fun hasAccess(kind: String = "video") = checkSelfPermission(permissionFor(kind)) == PackageManager.PERMISSION_GRANTED
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "showbo/device")
+        MediaService.listener = { action, pos -> runOnUiThread { channel.invokeMethod("mediaAction", mapOf("action" to action, "position" to pos)) } }
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "filesDir" -> result.success(filesDir.absolutePath) // app-private, removed on uninstall
+                "hasAccess" -> result.success(hasAccess(call.argument<String>("kind") ?: "video"))
+                "requestAccess" -> {
+                    val missing = listOf("video", "audio").filterNot { hasAccess(it) }.map(::permissionFor).distinct()
+                    if (missing.isEmpty()) result.success(true) else {
+                        pendingAccess?.success(false)
+                        pendingAccess = result
+                        requestPermissions(missing.toTypedArray(), REQUEST_ACCESS)
+                    }
+                }
+                "songs" -> io.execute {
+                    val r = runCatching { querySongs() }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("query", it.message, null) }) }
+                }
+                "art" -> {
+                    val id = call.argument<Number>("id")!!.toLong()
+                    io.execute {
+                        val b = runCatching { art(id) }.getOrNull()
+                        runOnUiThread { result.success(b) }
+                    }
+                }
+                "lowEnd" -> {
+                    val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+                    result.success(am.isLowRamDevice || mem.totalMem < 3_500_000_000L) // a "4 GB" phone reports about 3.7 GB
+                }
+                "spectrum" -> {
+                    val uri = Uri.parse(call.argument<String>("uri")!!)
+                    val gen = ++Spectrum.generation
+                    analyser.execute {
+                        val data = Spectrum.analyse(this, uri, gen)
+                        runOnUiThread { result.success(data?.let { mapOf("fps" to Spectrum.FPS, "bands" to Spectrum.BANDS, "data" to it) }) }
+                    }
+                }
+                "videos" -> io.execute {
+                    val r = runCatching { queryVideos() }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("query", it.message, null) }) }
+                }
+                "thumbnail" -> {
+                    val id = call.argument<Number>("id")!!.toLong()
+                    io.execute {
+                        val b = runCatching { thumbnail(id) }.getOrNull()
+                        runOnUiThread { result.success(b) }
+                    }
+                }
+                "setBrightness" -> { // -1 = follow the phone's setting
+                    val v = call.argument<Double>("value") ?: -1.0
+                    window.attributes = window.attributes.apply { screenBrightness = v.toFloat() }
+                    result.success(null)
+                }
+                "getBrightness" -> result.success(window.attributes.screenBrightness.toDouble())
+                "getVolume" -> {
+                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    result.success(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble() / max)
+                }
+                "setVolume" -> {
+                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val v = (call.argument<Double>("value") ?: 0.0).coerceIn(0.0, 1.0)
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(v * max).toInt(), 0)
+                    result.success(null)
+                }
+                "mediaUpdate" -> {
+                    MediaService.update(this, MediaService.State(
+                        call.argument<String>("title") ?: "", call.argument<String>("artist") ?: "", call.argument<Number>("songId")!!.toLong(),
+                        call.argument<Boolean>("playing") ?: false, call.argument<Number>("positionMs")!!.toLong(), call.argument<Number>("durationMs")!!.toLong(),
+                    ))
+                    result.success(null)
+                }
+                "mediaStop" -> {
+                    MediaService.stop(this)
+                    result.success(null)
+                }
+                "moveToBack" -> result.success(moveTaskToBack(true)) // back on the home screen while music plays: keep playing
+                "deleteIsTrash" -> result.success(Build.VERSION.SDK_INT >= 30)
+                "delete" -> {
+                    pendingDelete?.success(false)
+                    pendingDelete = result
+                    deleteUris = call.argument<List<String>>("uris")!!.map(Uri::parse)
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        // System trash: the phone shows its own confirmation and keeps the files restorable for 30 days.
+                        val req = MediaStore.createTrashRequest(contentResolver, deleteUris, true)
+                        @Suppress("DEPRECATION") startIntentSenderForResult(req.intentSender, REQUEST_DELETE, null, 0, 0, 0)
+                    } else deleteLegacy()
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        MediaService.listener = null
+        MediaService.stop(this) // the app is closed: nothing is left to play
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_ACCESS) {
+            pendingAccess?.success(hasAccess("video") || hasAccess("audio"))
+            pendingAccess = null
+        }
+        if (requestCode == REQUEST_WRITE) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) deleteLegacy() else finishDelete(false)
+        }
+    }
+
+    @Deprecated("Needed for startIntentSenderForResult")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_DELETE -> finishDelete(resultCode == RESULT_OK)
+            REQUEST_DELETE_29 -> if (resultCode == RESULT_OK) deleteLegacy() else finishDelete(false)
+        }
+    }
+
+    /** Android 10 and older: delete directly, asking the user for access when the system requires it. Permanent on these versions. */
+    private fun deleteLegacy() {
+        try {
+            for (u in deleteUris) contentResolver.delete(u, null, null)
+            finishDelete(true)
+        } catch (e: SecurityException) {
+            when {
+                Build.VERSION.SDK_INT == 29 && e is RecoverableSecurityException ->
+                    @Suppress("DEPRECATION") startIntentSenderForResult(e.userAction.actionIntent.intentSender, REQUEST_DELETE_29, null, 0, 0, 0)
+                Build.VERSION.SDK_INT < 29 -> requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_WRITE)
+                else -> finishDelete(false)
+            }
+        }
+    }
+
+    private fun finishDelete(ok: Boolean) {
+        pendingDelete?.success(ok)
+        pendingDelete = null
+    }
+
+    private fun queryVideos(): List<Map<String, Any?>> {
+        val base = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val cols = arrayOf(
+            MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.SIZE, MediaStore.Video.Media.BUCKET_DISPLAY_NAME, MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.HEIGHT,
+        )
+        val out = ArrayList<Map<String, Any?>>()
+        contentResolver.query(base, cols, null, null, "${MediaStore.Video.Media.DATE_MODIFIED} DESC")?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                out += mapOf(
+                    "id" to id, "uri" to ContentUris.withAppendedId(base, id).toString(), "name" to c.getString(1),
+                    "durationMs" to c.getLong(2), "size" to c.getLong(3), "folder" to c.getString(4),
+                    "modified" to c.getLong(5), "width" to c.getInt(6), "height" to c.getInt(7),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun querySongs(): List<Map<String, Any?>> {
+        val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val cols = arrayOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DISPLAY_NAME,
+        )
+        val out = ArrayList<Map<String, Any?>>()
+        contentResolver.query(base, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE")?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                out += mapOf(
+                    "id" to id, "uri" to ContentUris.withAppendedId(base, id).toString(), "title" to (c.getString(1) ?: c.getString(7)),
+                    "artist" to c.getString(2), "album" to c.getString(3), "albumId" to c.getLong(4),
+                    "durationMs" to c.getLong(5), "size" to c.getLong(6),
+                )
+            }
+        }
+        return out
+    }
+
+    /** Embedded cover art (Android 10+); older versions show the app's placeholder. */
+    private fun art(id: Long): ByteArray? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+        val bmp = contentResolver.loadThumbnail(uri, Size(512, 512), null)
+        return ByteArrayOutputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it); it.toByteArray() }
+    }
+
+    private fun thumbnail(id: Long): ByteArray? {
+        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+        val bmp: Bitmap = if (Build.VERSION.SDK_INT >= 29) contentResolver.loadThumbnail(uri, Size(320, 180), null)
+        else @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(contentResolver, id, MediaStore.Video.Thumbnails.MINI_KIND, null) ?: return null
+        return ByteArrayOutputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it); it.toByteArray() }
+    }
+
+    companion object {
+        private const val REQUEST_ACCESS = 7
+        private const val REQUEST_WRITE = 8
+        private const val REQUEST_DELETE = 9
+        private const val REQUEST_DELETE_29 = 10
+    }
+}

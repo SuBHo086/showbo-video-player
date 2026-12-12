@@ -1,0 +1,851 @@
+#include "device_channel.h"
+
+// clang-format off
+#include <unknwn.h>  // before C++/WinRT: lets it talk to classic COM interfaces
+#include <windows.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <wincodec.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <wbemidl.h>
+#include <wrl/client.h>
+#include <systemmediatransportcontrolsinterop.h>
+#undef GetCurrentTime
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Media.h>
+#include <winrt/Windows.Storage.Streams.h>
+// clang-format on
+
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using flutter::EncodableList;
+using flutter::EncodableMap;
+using flutter::EncodableValue;
+using Microsoft::WRL::ComPtr;
+namespace fs = std::filesystem;
+namespace wm = winrt::Windows::Media;
+
+constexpr UINT kRunPending = WM_APP + 0x51;  // "run the UI-thread work queue"
+
+// ---------------------------------------------------------------- text and addresses
+
+std::string Utf8(const std::wstring& w) {
+  if (w.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+  return s;
+}
+
+std::wstring Wide(const std::string& s) {
+  if (s.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
+
+// C:\a b\c.mkv -> file:///C:/a%20b/c.mkv (every byte outside the safe set percent-encoded, so Dart and mpv agree).
+std::string FileUri(const std::wstring& path) {
+  std::string p = Utf8(path);
+  std::replace(p.begin(), p.end(), '\\', '/');
+  const bool unc = p.rfind("//", 0) == 0;
+  std::string out = unc ? "file:" : "file:///";
+  static const char* hex = "0123456789ABCDEF";
+  for (const unsigned char c : p) {
+    if (isalnum(c) || c == '/' || c == ':' || c == '-' || c == '.' || c == '_' || c == '~') {
+      out += static_cast<char>(c);
+    } else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 15];
+    }
+  }
+  return out;
+}
+
+std::wstring PathFromUri(const std::string& uri) {
+  std::string rest;
+  if (uri.rfind("file:///", 0) == 0) {
+    rest = uri.substr(8);
+  } else if (uri.rfind("file://", 0) == 0) {
+    rest = "//" + uri.substr(7);  // network share
+  } else {
+    return Wide(uri);  // already a plain path
+  }
+  std::string decoded;
+  for (size_t i = 0; i < rest.size(); i++) {
+    if (rest[i] == '%' && i + 2 < rest.size()) {
+      decoded += static_cast<char>(std::stoi(rest.substr(i + 1, 2), nullptr, 16));
+      i += 2;
+    } else {
+      decoded += rest[i];
+    }
+  }
+  std::replace(decoded.begin(), decoded.end(), '/', '\\');
+  return Wide(decoded);
+}
+
+std::wstring KnownFolder(REFKNOWNFOLDERID id) {
+  PWSTR p = nullptr;
+  std::wstring r;
+  if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &p))) r = p;
+  CoTaskMemFree(p);
+  return r;
+}
+
+std::wstring Lower(std::wstring s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+  return s;
+}
+
+// ---------------------------------------------------------------- background workers
+
+// One thread, one queue, COM ready. Long jobs run here so the window never freezes.
+class Worker {
+ public:
+  Worker() : thread_([this] { Loop(); }) {}
+  ~Worker() {
+    {
+      std::lock_guard<std::mutex> l(m_);
+      stop_ = true;
+    }
+    cv_.notify_all();
+    thread_.join();
+  }
+  void Run(std::function<void()> f) {
+    {
+      std::lock_guard<std::mutex> l(m_);
+      q_.push_back(std::move(f));
+    }
+    cv_.notify_one();
+  }
+
+ private:
+  void Loop() {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    for (;;) {
+      std::function<void()> f;
+      {
+        std::unique_lock<std::mutex> l(m_);
+        cv_.wait(l, [this] { return stop_ || !q_.empty(); });
+        if (stop_) break;
+        f = std::move(q_.front());
+        q_.pop_front();
+      }
+      try {
+        f();
+      } catch (...) {
+      }  // one bad file must not stop the queue
+    }
+    MFShutdown();
+    winrt::uninit_apartment();
+  }
+  std::mutex m_;
+  std::condition_variable cv_;
+  std::deque<std::function<void()>> q_;
+  bool stop_ = false;
+  std::thread thread_;
+};
+
+// ---------------------------------------------------------------- the library
+
+const std::set<std::wstring> kVideoExt = {L".mp4", L".mkv", L".avi", L".mov", L".wmv", L".webm", L".m4v",
+                                          L".flv", L".ts", L".m2ts", L".mts", L".mpg", L".mpeg", L".3gp", L".ogv"};
+const std::set<std::wstring> kAudioExt = {L".mp3", L".flac", L".m4a", L".aac", L".ogg", L".oga", L".opus",
+                                          L".wav", L".wma", L".aif", L".aiff", L".ape", L".wv"};
+
+struct Props {
+  uint64_t ms = 0;
+  uint32_t width = 0, height = 0;
+  std::wstring title, artist, album;
+};
+
+// Windows' own media details (the same ones Explorer shows): no file is opened for writing.
+Props ReadProps(const std::wstring& path) {
+  Props p;
+  ComPtr<IPropertyStore> ps;
+  if (FAILED(SHGetPropertyStoreFromParsingName(path.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&ps)))) return p;
+  PROPVARIANT v;
+  PropVariantInit(&v);
+  if (SUCCEEDED(ps->GetValue(PKEY_Media_Duration, &v)) && v.vt == VT_UI8) p.ms = v.uhVal.QuadPart / 10000;
+  PropVariantClear(&v);
+  auto u32 = [&](REFPROPERTYKEY k) {
+    uint32_t r = 0;
+    if (SUCCEEDED(ps->GetValue(k, &v)) && v.vt == VT_UI4) r = v.ulVal;
+    PropVariantClear(&v);
+    return r;
+  };
+  auto str = [&](REFPROPERTYKEY k) {
+    std::wstring r;
+    PWSTR s = nullptr;
+    if (SUCCEEDED(ps->GetValue(k, &v)) && v.vt != VT_EMPTY && SUCCEEDED(PropVariantToStringAlloc(v, &s))) {
+      r = s;
+      CoTaskMemFree(s);
+    }
+    PropVariantClear(&v);
+    return r;
+  };
+  p.width = u32(PKEY_Video_FrameWidth);
+  p.height = u32(PKEY_Video_FrameHeight);
+  p.title = str(PKEY_Title);
+  p.artist = str(PKEY_Music_Artist);
+  if (p.artist.empty()) p.artist = str(PKEY_Music_AlbumArtist);
+  p.album = str(PKEY_Music_AlbumTitle);
+  return p;
+}
+
+// Thumbnails and covers as PNG, from Windows' own thumbnail cache. Only real pictures: no generic file icons.
+std::vector<uint8_t> Picture(const std::wstring& path, int w, int h) {
+  ComPtr<IShellItemImageFactory> f;
+  if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&f)))) return {};
+  HBITMAP bmp = nullptr;
+  if (FAILED(f->GetImage(SIZE{w, h}, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &bmp)) || !bmp) return {};
+  std::vector<uint8_t> out;
+  ComPtr<IWICImagingFactory> wic;
+  ComPtr<IWICBitmap> src;
+  ComPtr<IWICFormatConverter> conv;
+  ComPtr<IStream> stream;
+  ComPtr<IWICBitmapEncoder> enc;
+  ComPtr<IWICBitmapFrameEncode> frame;
+  UINT bw = 0, bh = 0;
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+      SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapIgnoreAlpha, &src)) &&
+      SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+      SUCCEEDED(conv->Initialize(src.Get(), GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+      SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+      SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) &&
+      SUCCEEDED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+      SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+      SUCCEEDED(conv->GetSize(&bw, &bh)) && SUCCEEDED(frame->SetSize(bw, bh)) &&
+      SUCCEEDED(frame->SetPixelFormat(&fmt)) && SUCCEEDED(frame->WriteSource(conv.Get(), nullptr)) &&
+      SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit())) {
+    HGLOBAL mem = nullptr;
+    STATSTG st{};
+    if (SUCCEEDED(GetHGlobalFromStream(stream.Get(), &mem)) && SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME))) {
+      const auto* p = static_cast<const uint8_t*>(GlobalLock(mem));
+      if (p) out.assign(p, p + st.cbSize.QuadPart);
+      GlobalUnlock(mem);
+    }
+  }
+  DeleteObject(bmp);
+  return out;
+}
+
+// ---------------------------------------------------------------- music analysis (same as Spectrum.kt)
+
+constexpr int kFps = 30, kBands = 32, kN = 1024;
+constexpr double kPi = 3.14159265358979323846;
+constexpr LONGLONG kMaxDuration = 30LL * 60 * 10000000;  // 30 min in 100 ns units
+
+void Fft(std::vector<double>& re, std::vector<double>& im) {
+  const size_t n = re.size();
+  for (size_t i = 1, j = 0; i < n; i++) {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      std::swap(re[i], re[j]);
+      std::swap(im[i], im[j]);
+    }
+  }
+  for (size_t len = 2; len <= n; len <<= 1) {
+    const double ang = -2 * kPi / static_cast<double>(len);
+    for (size_t i = 0; i < n; i += len) {
+      for (size_t k = 0; k < len / 2; k++) {
+        const double wr = cos(ang * static_cast<double>(k)), wi = sin(ang * static_cast<double>(k));
+        const double ur = re[i + k], ui = im[i + k];
+        const double vr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
+        const double vi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
+        re[i + k] = ur + vr;
+        im[i + k] = ui + vi;
+        re[i + k + len / 2] = ur - vr;
+        im[i + k + len / 2] = ui - vi;
+      }
+    }
+  }
+}
+
+std::atomic<int> g_generation{0};  // a newer request cancels an older one
+
+std::optional<std::vector<uint8_t>> Analyse(const std::wstring& path, int gen) {
+  ComPtr<IMFSourceReader> r;
+  if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &r))) return std::nullopt;
+  PROPVARIANT d;
+  PropVariantInit(&d);
+  if (SUCCEEDED(r->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &d)) &&
+      d.vt == VT_UI8 && static_cast<LONGLONG>(d.uhVal.QuadPart) > kMaxDuration) {
+    return std::nullopt;
+  }
+  PropVariantClear(&d);
+  const DWORD audio = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+  r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+  r->SetStreamSelection(audio, TRUE);
+  ComPtr<IMFMediaType> want, got;
+  MFCreateMediaType(&want);
+  want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+  want->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+  if (FAILED(r->SetCurrentMediaType(audio, nullptr, want.Get())) || FAILED(r->GetCurrentMediaType(audio, &got))) return std::nullopt;
+  const UINT32 rate = MFGetAttributeUINT32(got.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 44100);
+  const UINT32 channels = std::max<UINT32>(1, MFGetAttributeUINT32(got.Get(), MF_MT_AUDIO_NUM_CHANNELS, 2));
+  const UINT32 hop = std::max<UINT32>(1, rate / kFps);
+
+  std::vector<float> ring(kN, 0.f);
+  std::vector<double> window(kN), re(kN), im(kN);
+  for (int i = 0; i < kN; i++) window[i] = 0.5 - 0.5 * cos(2 * kPi * i / (kN - 1));
+  size_t pos = 0;
+  UINT32 sinceHop = 0;
+  std::vector<uint8_t> out;
+  const double lo = 40, hi = std::min(16000.0, rate / 2.0);
+
+  for (;;) {
+    if (gen != g_generation) return std::nullopt;
+    DWORD flags = 0;
+    ComPtr<IMFSample> s;
+    if (FAILED(r->ReadSample(audio, 0, nullptr, &flags, nullptr, &s))) return std::nullopt;
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    if (!s) continue;
+    ComPtr<IMFMediaBuffer> b;
+    if (FAILED(s->ConvertToContiguousBuffer(&b))) continue;
+    BYTE* data = nullptr;
+    DWORD len = 0;
+    if (FAILED(b->Lock(&data, nullptr, &len))) continue;
+    const auto* f = reinterpret_cast<const float*>(data);
+    const size_t frames = len / sizeof(float) / channels;
+    for (size_t i = 0; i < frames; i++) {
+      float sum = 0;
+      for (UINT32 c = 0; c < channels; c++) sum += f[i * channels + c];
+      ring[pos] = sum / static_cast<float>(channels);
+      pos = (pos + 1) % kN;
+      if (++sinceHop < hop) continue;
+      sinceHop = 0;
+      for (int k = 0; k < kN; k++) {
+        re[k] = ring[(pos + k) % kN] * window[k];
+        im[k] = 0;
+      }
+      Fft(re, im);
+      for (int k = 0; k < kBands; k++) {
+        const double f0 = lo * pow(hi / lo, static_cast<double>(k) / kBands);
+        const double f1 = lo * pow(hi / lo, static_cast<double>(k + 1) / kBands);
+        const int b0 = std::max(1, static_cast<int>(f0 * kN / rate));
+        const int b1 = std::max(b0 + 1, static_cast<int>(f1 * kN / rate));
+        double peak = 0;
+        for (int j = b0; j < std::min(b1, kN / 2); j++) peak = std::max(peak, std::hypot(re[j], im[j]));
+        const double db = 20 * log10(peak / (kN / 4.0) + 1e-9);  // 0 dB ~ full-scale sine
+        out.push_back(static_cast<uint8_t>(std::clamp((db + 60) / 60, 0.0, 1.0) * 255));
+      }
+    }
+    b->Unlock();
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- volume and brightness
+
+ComPtr<IAudioEndpointVolume> Speakers() {
+  ComPtr<IMMDeviceEnumerator> e;
+  ComPtr<IMMDevice> d;
+  ComPtr<IAudioEndpointVolume> v;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&e))) &&
+      SUCCEEDED(e->GetDefaultAudioEndpoint(eRender, eMultimedia, &d))) {
+    d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(v.GetAddressOf()));
+  }
+  return v;
+}
+
+// Laptop screens through WMI (the same control as the Windows brightness slider). Separate monitors usually say no.
+class Bstr {
+ public:
+  explicit Bstr(const wchar_t* s) : b_(SysAllocString(s)) {}
+  ~Bstr() { SysFreeString(b_); }
+  operator BSTR() const { return b_; }
+
+ private:
+  BSTR b_;
+};
+
+ComPtr<IWbemServices> Wmi() {
+  ComPtr<IWbemLocator> loc;
+  ComPtr<IWbemServices> svc;
+  if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&loc))) ||
+      FAILED(loc->ConnectServer(Bstr(L"ROOT\\WMI"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &svc))) {
+    return nullptr;
+  }
+  CoSetProxyBlanket(svc.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr, RPC_C_AUTHN_LEVEL_CALL,
+                    RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+  return svc;
+}
+
+ComPtr<IWbemClassObject> FirstOf(IWbemServices* svc, const wchar_t* query) {
+  ComPtr<IEnumWbemClassObject> en;
+  ComPtr<IWbemClassObject> obj;
+  ULONG got = 0;
+  if (FAILED(svc->ExecQuery(Bstr(L"WQL"), Bstr(query), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &en)) ||
+      FAILED(en->Next(5000, 1, &obj, &got)) || got == 0) {
+    return nullptr;
+  }
+  return obj;
+}
+
+int GetScreenBrightness() {  // 0-100, or -1 if this screen can't be set
+  auto svc = Wmi();
+  if (!svc) return -1;
+  auto obj = FirstOf(svc.Get(), L"SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE");
+  if (!obj) return -1;
+  VARIANT v;
+  VariantInit(&v);
+  int r = -1;
+  if (SUCCEEDED(obj->Get(L"CurrentBrightness", 0, &v, nullptr, nullptr)) && SUCCEEDED(VariantChangeType(&v, &v, 0, VT_I4))) r = v.lVal;
+  VariantClear(&v);
+  return r;
+}
+
+void SetScreenBrightness(int percent) {
+  auto svc = Wmi();
+  if (!svc) return;
+  auto inst = FirstOf(svc.Get(), L"SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE");
+  ComPtr<IWbemClassObject> cls, def, in;
+  VARIANT path, timeout, level;
+  VariantInit(&path);
+  VariantInit(&timeout);
+  VariantInit(&level);
+  if (inst && SUCCEEDED(inst->Get(L"__PATH", 0, &path, nullptr, nullptr)) &&
+      SUCCEEDED(svc->GetObject(Bstr(L"WmiMonitorBrightnessMethods"), 0, nullptr, &cls, nullptr)) &&
+      SUCCEEDED(cls->GetMethod(L"WmiSetBrightness", 0, &def, nullptr)) && SUCCEEDED(def->SpawnInstance(0, &in))) {
+    timeout.vt = VT_I4;
+    timeout.lVal = 0;
+    level.vt = VT_UI1;
+    level.bVal = static_cast<BYTE>(std::clamp(percent, 0, 100));
+    in->Put(L"Timeout", 0, &timeout, 0);
+    in->Put(L"Brightness", 0, &level, 0);
+    svc->ExecMethod(path.bstrVal, Bstr(L"WmiSetBrightness"), 0, nullptr, in.Get(), nullptr, nullptr);
+  }
+  VariantClear(&path);
+}
+
+// ---------------------------------------------------------------- the channel
+
+class Device : public std::enable_shared_from_this<Device> {
+ public:
+  Device(flutter::BinaryMessenger* messenger, HWND window)
+      : window_(window),
+        channel_(std::make_unique<flutter::MethodChannel<EncodableValue>>(messenger, "showbo/device",
+                                                                          &flutter::StandardMethodCodec::GetInstance())) {}
+
+  void Start() {
+    std::weak_ptr<Device> weak = weak_from_this();
+    channel_->SetMethodCallHandler([weak](const auto& call, auto result) {
+      if (auto self = weak.lock()) self->Handle(call, std::move(result));
+    });
+  }
+
+  void RunPending() {
+    std::deque<std::function<void()>> q;
+    {
+      std::lock_guard<std::mutex> l(m_);
+      q.swap(pending_);
+    }
+    for (auto& f : q) f();
+  }
+
+  void Shutdown() {
+    if (original_brightness_ >= 0) SetScreenBrightness(original_brightness_);  // the screen goes back to how it was
+    original_brightness_ = -1;
+    g_generation++;
+    io_.reset();
+    analyser_.reset();
+    slow_.reset();
+  }
+
+ private:
+  using Result = std::shared_ptr<flutter::MethodResult<EncodableValue>>;
+
+  // Hands [f] to the UI thread: Flutter answers may only be sent from there.
+  void Post(std::function<void()> f) {
+    {
+      std::lock_guard<std::mutex> l(m_);
+      pending_.push_back(std::move(f));
+    }
+    PostMessage(window_, kRunPending, 0, 0);
+  }
+
+  void Answer(const Result& r, EncodableValue v) {
+    Post([r, v = std::move(v)] { r->Success(v); });
+  }
+
+  int64_t IdFor(const std::wstring& path) {
+    std::lock_guard<std::mutex> l(ids_m_);
+    auto key = Lower(path);
+    auto it = ids_.find(key);
+    if (it != ids_.end()) return it->second;
+    const auto id = static_cast<int64_t>(paths_.size());
+    paths_.push_back(path);
+    ids_[key] = id;
+    return id;
+  }
+
+  std::wstring PathFor(int64_t id) {
+    std::lock_guard<std::mutex> l(ids_m_);
+    return id >= 0 && id < static_cast<int64_t>(paths_.size()) ? paths_[static_cast<size_t>(id)] : std::wstring();
+  }
+
+  // Every media file under the user's own media folders, like the phone's media index.
+  std::vector<fs::path> Scan(const std::set<std::wstring>& exts, std::initializer_list<const KNOWNFOLDERID*> roots) {
+    std::vector<fs::path> found;
+    std::set<std::wstring> seen;
+    for (const auto* id : roots) {
+      const auto root = KnownFolder(*id);
+      if (root.empty()) continue;
+      std::error_code ec;
+      fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+      for (; !ec && it != end; it.increment(ec)) {
+        const auto attrs = GetFileAttributesW(it->path().c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) {
+          if (it->is_directory(ec)) it.disable_recursion_pending();
+          continue;
+        }
+        if (!it->is_regular_file(ec) || !exts.count(Lower(it->path().extension().wstring()))) continue;
+        if (seen.insert(Lower(it->path().wstring())).second) found.push_back(it->path());
+      }
+    }
+    return found;
+  }
+
+  EncodableList Videos() {
+    EncodableList out;
+    for (const auto& p : Scan(kVideoExt, {&FOLDERID_Videos, &FOLDERID_Downloads, &FOLDERID_Desktop})) {
+      const auto props = ReadProps(p.wstring());
+      std::error_code ec;
+      out.push_back(EncodableMap{
+          {"id", IdFor(p.wstring())},
+          {"uri", FileUri(p.wstring())},
+          {"name", Utf8(p.filename().wstring())},
+          {"folder", Utf8(p.parent_path().filename().wstring())},
+          {"durationMs", static_cast<int64_t>(props.ms)},
+          {"size", static_cast<int64_t>(fs::file_size(p, ec))},
+          {"width", static_cast<int64_t>(props.width)},
+          {"height", static_cast<int64_t>(props.height)},
+      });
+    }
+    return out;
+  }
+
+  EncodableList Songs() {
+    EncodableList out;
+    for (const auto& p : Scan(kAudioExt, {&FOLDERID_Music, &FOLDERID_Downloads})) {
+      const auto props = ReadProps(p.wstring());
+      std::error_code ec;
+      out.push_back(EncodableMap{
+          {"id", IdFor(p.wstring())},
+          {"uri", FileUri(p.wstring())},
+          {"title", Utf8(props.title.empty() ? p.stem().wstring() : props.title)},
+          {"artist", Utf8(props.artist)},
+          {"album", Utf8(props.album)},
+          {"albumId", static_cast<int64_t>(0)},
+          {"durationMs", static_cast<int64_t>(props.ms)},
+          {"size", static_cast<int64_t>(fs::file_size(p, ec))},
+      });
+    }
+    return out;
+  }
+
+  static const EncodableValue* Arg(const flutter::MethodCall<EncodableValue>& call, const char* key) {
+    const auto* m = std::get_if<EncodableMap>(call.arguments());
+    if (!m) return nullptr;
+    auto it = m->find(EncodableValue(key));
+    return it == m->end() ? nullptr : &it->second;
+  }
+  static int64_t IntArg(const flutter::MethodCall<EncodableValue>& call, const char* key) {
+    const auto* v = Arg(call, key);
+    return v ? v->LongValue() : 0;
+  }
+  static double DoubleArg(const flutter::MethodCall<EncodableValue>& call, const char* key) {
+    const auto* v = Arg(call, key);
+    return v && std::holds_alternative<double>(*v) ? std::get<double>(*v) : 0;
+  }
+  static std::string StringArg(const flutter::MethodCall<EncodableValue>& call, const char* key) {
+    const auto* v = Arg(call, key);
+    return v && std::holds_alternative<std::string>(*v) ? std::get<std::string>(*v) : std::string();
+  }
+  static bool BoolArg(const flutter::MethodCall<EncodableValue>& call, const char* key) {
+    const auto* v = Arg(call, key);
+    return v && std::holds_alternative<bool>(*v) && std::get<bool>(*v);
+  }
+
+  void Handle(const flutter::MethodCall<EncodableValue>& call, std::unique_ptr<flutter::MethodResult<EncodableValue>> raw) {
+    Result r(std::move(raw));
+    const auto& m = call.method_name();
+    auto self = shared_from_this();
+    if (m == "filesDir") {
+      const auto dir = KnownFolder(FOLDERID_RoamingAppData) + L"\\ShowBo";
+      std::error_code ec;
+      fs::create_directories(dir, ec);
+      r->Success(EncodableValue(Utf8(dir)));
+    } else if (m == "hasAccess" || m == "requestAccess") {
+      r->Success(EncodableValue(true));  // desktop apps can read the user's own media folders without a prompt
+    } else if (m == "videos") {
+      io_->Run([self, r] { self->Answer(r, EncodableValue(self->Videos())); });
+    } else if (m == "songs") {
+      io_->Run([self, r] { self->Answer(r, EncodableValue(self->Songs())); });
+    } else if (m == "thumbnail" || m == "art") {
+      const auto path = PathFor(IntArg(call, "id"));
+      const int w = m == "art" ? 512 : 320, h = m == "art" ? 512 : 180;
+      io_->Run([self, r, path, w, h] {
+        auto png = path.empty() ? std::vector<uint8_t>() : Picture(path, w, h);
+        self->Answer(r, png.empty() ? EncodableValue() : EncodableValue(std::move(png)));
+      });
+    } else if (m == "spectrum") {
+      const auto path = PathFromUri(StringArg(call, "uri"));
+      const int gen = ++g_generation;
+      analyser_->Run([self, r, path, gen] {
+        auto data = Analyse(path, gen);
+        self->Answer(r, data ? EncodableValue(EncodableMap{{"fps", kFps}, {"bands", kBands}, {"data", std::move(*data)}})
+                             : EncodableValue());
+      });
+    } else if (m == "mediaUpdate") {
+      MediaUpdate(call);
+      r->Success();
+    } else if (m == "mediaStop") {
+      if (smtc_) {
+        smtc_.IsEnabled(false);
+        smtc_.DisplayUpdater().ClearAll();
+      }
+      r->Success();
+    } else if (m == "moveToBack") {
+      ShowWindow(window_, SW_MINIMIZE);
+      r->Success();
+    } else if (m == "delete") {
+      std::vector<std::wstring> paths;
+      if (const auto* list = std::get_if<EncodableList>(Arg(call, "uris"))) {
+        for (const auto& u : *list) {
+          if (const auto* s = std::get_if<std::string>(&u)) paths.push_back(PathFromUri(*s));
+        }
+      }
+      r->Success(EncodableValue(Recycle(paths)));
+    } else if (m == "deleteIsTrash") {
+      r->Success(EncodableValue(true));
+    } else if (m == "getVolume") {
+      float v = 0;
+      auto s = Speakers();
+      if (s) s->GetMasterVolumeLevelScalar(&v);
+      r->Success(EncodableValue(static_cast<double>(v)));
+    } else if (m == "setVolume") {
+      if (auto s = Speakers()) s->SetMasterVolumeLevelScalar(static_cast<float>(std::clamp(DoubleArg(call, "value"), 0.0, 1.0)), nullptr);
+      r->Success();
+    } else if (m == "brightnessSupported") {
+      slow_->Run([self, r] { self->Answer(r, EncodableValue(GetScreenBrightness() >= 0)); });
+    } else if (m == "getBrightness") {
+      slow_->Run([self, r] {
+        const int b = self->original_brightness_ >= 0 ? GetScreenBrightness() : -1;  // null until the app changes it, as on Android
+        self->Answer(r, EncodableValue(b < 0 ? -1.0 : b / 100.0));
+      });
+    } else if (m == "setBrightness") {
+      const double v = DoubleArg(call, "value");
+      wanted_brightness_ = v < 0 ? -1 : static_cast<int>(std::lround(v * 100));
+      if (!brightness_busy_.exchange(true)) {
+        slow_->Run([self] {  // only the newest value is applied: a dragged slider sends many
+          int last = -2;
+          while (self->wanted_brightness_ != last) {
+            last = self->wanted_brightness_;
+            if (last < 0) {
+              if (self->original_brightness_ >= 0) SetScreenBrightness(self->original_brightness_);
+              self->original_brightness_ = -1;
+            } else {
+              if (self->original_brightness_ < 0) self->original_brightness_ = GetScreenBrightness();
+              if (self->original_brightness_ >= 0) SetScreenBrightness(last);
+            }
+          }
+          self->brightness_busy_ = false;
+        });
+      }
+      r->Success();
+    } else if (m == "lowEnd") {
+      MEMORYSTATUSEX mem{sizeof(mem)};
+      GlobalMemoryStatusEx(&mem);
+      r->Success(EncodableValue(mem.ullTotalPhys < 3500000000ULL));
+    } else if (m == "setFullscreen") {
+      SetFullscreen(BoolArg(call, "value"));
+      r->Success();
+    } else if (m == "isFullscreen") {
+      r->Success(EncodableValue(!(GetWindowLong(window_, GWL_STYLE) & WS_OVERLAPPEDWINDOW)));
+    } else {
+      r->NotImplemented();
+    }
+  }
+
+  // Moves files to the Recycle Bin. Windows asks first if the user's Recycle Bin settings say so,
+  // and always before deleting anything that can't go to the bin.
+  bool Recycle(const std::vector<std::wstring>& paths) {
+    ComPtr<IFileOperation> op;
+    if (paths.empty() || FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op)))) return false;
+    op->SetOwnerWindow(window_);
+    op->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD);
+    for (const auto& p : paths) {
+      ComPtr<IShellItem> item;
+      if (SUCCEEDED(SHCreateItemFromParsingName(p.c_str(), nullptr, IID_PPV_ARGS(&item)))) op->DeleteItem(item.Get(), nullptr);
+    }
+    BOOL aborted = FALSE;
+    return SUCCEEDED(op->PerformOperations()) && SUCCEEDED(op->GetAnyOperationsAborted(&aborted)) && !aborted;
+  }
+
+  // Raymond Chen's borderless fullscreen: the window keeps its place to come back to.
+  void SetFullscreen(bool on) {
+    const LONG style = GetWindowLong(window_, GWL_STYLE);
+    if (on && (style & WS_OVERLAPPEDWINDOW)) {
+      MONITORINFO mi{sizeof(mi)};
+      if (GetWindowPlacement(window_, &placement_) && GetMonitorInfo(MonitorFromWindow(window_, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+        SetWindowLong(window_, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        SetWindowPos(window_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+      }
+    } else if (!on && !(style & WS_OVERLAPPEDWINDOW)) {
+      SetWindowLong(window_, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+      SetWindowPlacement(window_, &placement_);
+      SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+  }
+
+  // Windows media controls: the media flyout, keyboard media keys, headset buttons, lock screen.
+  void MediaUpdate(const flutter::MethodCall<EncodableValue>& call) {
+    try {
+      if (!smtc_) {
+        auto interop = winrt::get_activation_factory<wm::SystemMediaTransportControls, ISystemMediaTransportControlsInterop>();
+        winrt::check_hresult(interop->GetForWindow(window_, winrt::guid_of<wm::SystemMediaTransportControls>(), winrt::put_abi(smtc_)));
+        smtc_.IsPlayEnabled(true);
+        smtc_.IsPauseEnabled(true);
+        smtc_.IsNextEnabled(true);
+        smtc_.IsPreviousEnabled(true);
+        smtc_.IsStopEnabled(true);
+        std::weak_ptr<Device> weak = weak_from_this();
+        smtc_.ButtonPressed([weak](const auto&, const wm::SystemMediaTransportControlsButtonPressedEventArgs& a) {
+          const char* action = nullptr;
+          switch (a.Button()) {
+            case wm::SystemMediaTransportControlsButton::Play: action = "play"; break;
+            case wm::SystemMediaTransportControlsButton::Pause: action = "pause"; break;
+            case wm::SystemMediaTransportControlsButton::Next: action = "next"; break;
+            case wm::SystemMediaTransportControlsButton::Previous: action = "prev"; break;
+            case wm::SystemMediaTransportControlsButton::Stop: action = "stop"; break;
+            default: return;
+          }
+          if (auto self = weak.lock()) self->SendAction(action, 0);
+        });
+        smtc_.PlaybackPositionChangeRequested([weak](const auto&, const wm::PlaybackPositionChangeRequestedEventArgs& a) {
+          if (auto self = weak.lock()) self->SendAction("seek", a.RequestedPlaybackPosition().count() / 10000);
+        });
+      }
+      smtc_.IsEnabled(true);
+      const bool playing = BoolArg(call, "playing");
+      smtc_.PlaybackStatus(playing ? wm::MediaPlaybackStatus::Playing : wm::MediaPlaybackStatus::Paused);
+      const int64_t song = IntArg(call, "songId");
+      auto updater = smtc_.DisplayUpdater();
+      if (song != shown_song_) {
+        shown_song_ = song;
+        updater.Type(wm::MediaPlaybackType::Music);
+        updater.MusicProperties().Title(winrt::to_hstring(StringArg(call, "title")));
+        updater.MusicProperties().Artist(winrt::to_hstring(StringArg(call, "artist")));
+        updater.Thumbnail(nullptr);
+        updater.Update();
+        const auto path = PathFor(song);
+        auto smtc = smtc_;
+        if (!path.empty()) {
+          io_->Run([path, smtc, song, self = shared_from_this()] {  // the cover loads off the UI thread
+            auto png = Picture(path, 512, 512);
+            if (png.empty() || self->shown_song_ != song) return;
+            winrt::Windows::Storage::Streams::InMemoryRandomAccessStream stream;
+            winrt::Windows::Storage::Streams::DataWriter w(stream);
+            w.WriteBytes(png);
+            w.StoreAsync().get();
+            w.DetachStream();
+            stream.Seek(0);
+            auto u = smtc.DisplayUpdater();
+            u.Thumbnail(winrt::Windows::Storage::Streams::RandomAccessStreamReference::CreateFromStream(stream));
+            u.Update();
+          });
+        }
+      }
+      wm::SystemMediaTransportControlsTimelineProperties t;
+      const winrt::Windows::Foundation::TimeSpan end{IntArg(call, "durationMs") * 10000};
+      t.StartTime(winrt::Windows::Foundation::TimeSpan{0});
+      t.MinSeekTime(winrt::Windows::Foundation::TimeSpan{0});
+      t.EndTime(end);
+      t.MaxSeekTime(end);
+      t.Position(winrt::Windows::Foundation::TimeSpan{IntArg(call, "positionMs") * 10000});
+      smtc_.UpdateTimelineProperties(t);
+    } catch (const winrt::hresult_error&) {
+      // Media controls are a convenience: playback carries on without them.
+    }
+  }
+
+  void SendAction(const std::string& action, int64_t positionMs) {
+    Post([self = shared_from_this(), action, positionMs] {
+      self->channel_->InvokeMethod("mediaAction", std::make_unique<EncodableValue>(EncodableMap{
+                                                      {"action", action},
+                                                      {"position", positionMs},
+                                                  }));
+    });
+  }
+
+  HWND window_;
+  std::unique_ptr<flutter::MethodChannel<EncodableValue>> channel_;
+  std::mutex m_;
+  std::deque<std::function<void()>> pending_;
+  std::mutex ids_m_;
+  std::map<std::wstring, int64_t> ids_;
+  std::vector<std::wstring> paths_;
+  std::unique_ptr<Worker> io_ = std::make_unique<Worker>();
+  std::unique_ptr<Worker> analyser_ = std::make_unique<Worker>();
+  std::unique_ptr<Worker> slow_ = std::make_unique<Worker>();
+  wm::SystemMediaTransportControls smtc_{nullptr};
+  std::atomic<int64_t> shown_song_{-1};
+  std::atomic<int> wanted_brightness_{-1};
+  std::atomic<int> original_brightness_{-1};
+  std::atomic<bool> brightness_busy_{false};
+  WINDOWPLACEMENT placement_{sizeof(WINDOWPLACEMENT)};
+};
+
+std::shared_ptr<Device> g_device;
+
+}  // namespace
+
+void RegisterDeviceChannel(flutter::BinaryMessenger* messenger, HWND window) {
+  g_device = std::make_shared<Device>(messenger, window);
+  g_device->Start();
+}
+
+bool HandleDeviceMessage(UINT message) {
+  if (message != kRunPending || !g_device) return false;
+  g_device->RunPending();
+  return true;
+}
+
+void ShutdownDeviceChannel() {
+  if (g_device) g_device->Shutdown();
+  g_device.reset();
+}

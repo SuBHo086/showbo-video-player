@@ -1,0 +1,146 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
+/// One audio or subtitle stream inside the open file.
+@immutable
+class EngineTrack {
+  const EngineTrack(this.id, this.label, [this.detail]);
+  final String id;
+  final String label;
+  final String? detail;
+}
+
+/// How subtitles look; drawn by the app so every platform matches.
+@immutable
+class SubtitleLook {
+  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4});
+  final double scale;
+  final Color color;
+  final double background; // 0–1 opacity of the box behind the text
+  final bool bold;
+  final double lift; // % of the picture height above the bottom edge
+}
+
+/// Sound shaping for video and music. Built only from filters the bundled libmpv contains
+/// (equalizer, volume, pan, plus mpv's own channel conversion), checked against the binary on 2026-12-12.
+@immutable
+class SoundSettings {
+  const SoundSettings({
+    this.on = true,
+    this.eq = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    this.preamp = 0,
+    this.bass = 0,
+    this.treble = 0,
+    this.balance = 0,
+    this.width = 0,
+    this.mono = false,
+    this.antiClip = true,
+  });
+
+  static const bandsHz = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+  final bool on;
+  final List<double> eq; // dB per band, -12…12
+  final double preamp; // dB
+  final double bass, treble; // dB boost, 0…12
+  final double balance; // -1 left … 1 right
+  final double width; // 0 normal … 1 extra wide
+  final bool mono;
+  final bool antiClip; // lower the overall level by the largest boost so loud parts don't distort
+
+  /// The libmpv audio-filter chain, or '' for none.
+  String toFilterChain() {
+    if (!on) return '';
+    String n(double v) => v.toStringAsFixed(1);
+    String c(double v) => v.toStringAsFixed(3);
+    final parts = <String>[];
+    var gain = preamp;
+    if (antiClip) {
+      gain -= [...eq, bass, treble].fold<double>(0, math.max);
+      if (!mono && width > 0) gain -= 20 * math.log(1 + 2 * width) / math.ln10;
+    }
+    if (gain.abs() >= 0.05) parts.add('volume=${n(gain)}dB');
+    for (var i = 0; i < eq.length && i < bandsHz.length; i++) {
+      if (eq[i].abs() >= 0.05) parts.add('equalizer=f=${bandsHz[i]}:t=o:w=1:g=${n(eq[i])}');
+    }
+    if (bass >= 0.05) parts.add('equalizer=f=80:t=o:w=2:g=${n(bass)}');
+    if (treble >= 0.05) parts.add('equalizer=f=10000:t=o:w=2:g=${n(treble)}');
+    final pan = mono || balance.abs() >= 0.01 || width >= 0.01;
+    if (pan) {
+      final l = balance > 0 ? 1 - balance : 1.0, r = balance < 0 ? 1 + balance : 1.0;
+      if (mono) {
+        parts.add('pan=stereo|c0=${c(l * .5)}*c0+${c(l * .5)}*c1|c1=${c(r * .5)}*c0+${c(r * .5)}*c1');
+      } else {
+        final a = 1 + width, b = width;
+        parts.add('pan=stereo|c0=${c(l * a)}*c0-${c(l * b)}*c1|c1=${c(r * a)}*c1-${c(r * b)}*c0');
+      }
+    }
+    if (parts.isEmpty) return '';
+    // pan needs plain stereo in: mpv's own converter downmixes 5.1 etc. properly first (dialogue included).
+    return '${pan ? 'format=channels=stereo,' : ''}lavfi=[${parts.join(',')}]';
+  }
+}
+
+/// The only way the UI talks to playback. Implementations wrap a media
+/// engine (libmpv today); screens never import the engine package directly.
+abstract class PlaybackEngine extends ChangeNotifier {
+  /// Updates many times a second, so it is separate from [notifyListeners].
+  ValueListenable<Duration> get position;
+  Duration get duration;
+  bool get playing;
+  bool get buffering;
+  bool get hasMedia;
+  String? get title;
+  String? get error;
+
+  /// Hides the current error message.
+  void dismissError();
+  double get rate;
+
+  /// True once the open file has played to its end.
+  bool get completed;
+
+  /// Picture shape after rotation metadata; null until the first frame is known.
+  bool? get isLandscape;
+
+  List<EngineTrack> get audioTracks;
+  List<EngineTrack> get subtitleTracks;
+  String? get audioId;
+  String? get subtitleId;
+  String? get secondarySubtitleId;
+
+  /// [uri] may be a file:// or an Android content:// address; files are read in place, never copied.
+  Future<void> open(Uri uri, {String? title, Duration? start});
+
+  /// Stops playback and releases the file.
+  Future<void> close();
+  Future<void> playOrPause();
+  Future<void> setRate(double rate);
+  Future<void> seek(Duration to);
+  Future<void> selectAudio(String id);
+
+  /// null turns subtitles off.
+  Future<void> selectSubtitle(String? id);
+
+  /// A second language shown under the first; null turns it off.
+  Future<void> selectSecondarySubtitle(String? id);
+
+  /// Picture adjustments, -100…100 each, 0 = unchanged.
+  Future<void> setPicture({required int brightness, required int contrast, required int saturation, required int gamma, required int hue});
+
+  Future<void> setSound(SoundSettings sound);
+
+  /// The open file's tags (title, artist, lyrics…), keys in lower case. Empty if none or not loaded yet.
+  Future<Map<String, String>> tags();
+
+  /// Moves sound or subtitles earlier (negative) or later; resets to zero for each new file.
+  Duration get audioDelay;
+  Duration get subtitleDelay;
+  Future<void> setAudioDelay(Duration d);
+  Future<void> setSubtitleDelay(Duration d);
+
+  /// The video surface, with subtitles drawn on it.
+  Widget buildView({required SubtitleLook look, required BoxFit fit});
+}

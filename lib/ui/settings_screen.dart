@@ -1,0 +1,511 @@
+import 'package:flutter/material.dart';
+
+import '../platform/device.dart';
+import '../store/app_store.dart';
+import 'equalizer_sheet.dart';
+import 'visualizer.dart';
+import '../version.dart';
+import 'tokens.dart';
+import 'widgets.dart';
+
+/// Every option, the same on every platform. Changes apply immediately and are saved on the device.
+class SettingsList extends StatelessWidget {
+  const SettingsList({super.key, required this.store, this.bottomPadding = 0});
+  final AppStore store;
+  final double bottomPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    String pct(double v) => '${(v * 100).round()}%';
+    Widget toggle(BoolSetting s, String title, [String? sub]) =>
+        SwitchListTile(title: Text(title), subtitle: sub == null ? null : Text(sub), value: store.get(s), onChanged: (v) => store.set(s, v));
+
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _layout(context, [
+        // ---------------- Look & feel
+        const SectionHeader('Appearance', icon: Icons.palette_outlined),
+        ChoiceRow<ThemeMode>(
+          label: 'Mode',
+          value: store.get(S.themeMode),
+          options: const [(ThemeMode.system, 'System'), (ThemeMode.dark, 'Dark'), (ThemeMode.light, 'Light')],
+          onChanged: (v) => store.set(S.themeMode, v),
+        ),
+        ChoiceRow<DarkStyle>(
+          label: 'Dark style',
+          value: store.get(S.darkStyle),
+          options: const [(DarkStyle.plum, 'Plum'), (DarkStyle.oled, 'OLED black'), (DarkStyle.contrast, 'High contrast')],
+          onChanged: (v) => store.set(S.darkStyle, v),
+        ),
+        const ListTile(title: Text('Accent colour'), subtitle: Text('Buttons, progress, highlights. Pick a preset or any colour.')),
+        ColorChooser(value: Color(store.get(S.accent)), presets: Tokens.accents, onChanged: (c) => store.set(S.accent, c.toARGB32())),
+        SliderRow(
+          label: 'Text size',
+          value: store.get(S.uiScale),
+          min: 0.85,
+          max: 1.3,
+          divisions: 9,
+          fallback: 1,
+          format: pct,
+          onChanged: (v) => store.set(S.uiScale, v),
+        ),
+        ChoiceRow<Motion>(
+          label: 'Animations',
+          value: store.get(S.motion),
+          options: const [(Motion.smooth, 'Smooth'), (Motion.reduced, 'Reduced')],
+          onChanged: (v) => store.set(S.motion, v),
+        ),
+
+        const SectionHeader('Player controls', icon: Icons.tune_rounded),
+        SliderRow(
+          label: 'Panel opacity',
+          value: store.get(S.glass),
+          min: 0.3,
+          max: 1,
+          divisions: 14,
+          fallback: 0.78,
+          format: pct,
+          onChanged: (v) => store.set(S.glass, v),
+        ),
+        toggle(S.blur, 'Frosted blur behind panels', 'Turn off on slower phones'),
+        SliderRow(
+          label: 'Corner roundness',
+          value: store.get(S.radius),
+          min: 0,
+          max: 28,
+          divisions: 14,
+          fallback: 18,
+          format: (v) => '${v.round()}',
+          onChanged: (v) => store.set(S.radius, v),
+        ),
+        SliderRow(
+          label: 'Button size',
+          value: store.get(S.iconSize),
+          min: 20,
+          max: 32,
+          divisions: 6,
+          fallback: 24,
+          format: (v) => '${v.round()}',
+          onChanged: (v) => store.set(S.iconSize, v),
+        ),
+        ChoiceRow<ProgressStyle>(
+          label: 'Progress bar',
+          value: store.get(S.progressStyle),
+          options: const [(ProgressStyle.straight, 'Straight'), (ProgressStyle.curved, 'Curved')],
+          onChanged: (v) => store.set(S.progressStyle, v),
+        ),
+        SliderRow(
+          label: 'Progress bar thickness',
+          value: store.get(S.timeline),
+          min: 2,
+          max: 10,
+          divisions: 8,
+          fallback: 4,
+          format: (v) => '${v.round()}',
+          onChanged: (v) => store.set(S.timeline, v),
+        ),
+        ChoiceRow<ControlsPosition>(
+          label: 'Control panel',
+          value: store.get(S.controlsPosition),
+          options: const [(ControlsPosition.bottom, 'Bottom'), (ControlsPosition.top, 'Top')],
+          onChanged: (v) => store.set(S.controlsPosition, v),
+        ),
+        ChoiceRow<int>(
+          label: 'Hide controls after',
+          value: store.get(S.autoHide),
+          options: const [(2, '2 s'), (3, '3 s'), (5, '5 s'), (8, '8 s'), (0, 'Never')],
+          onChanged: (v) => store.set(S.autoHide, v),
+        ),
+        ChoiceRow<TimeDisplay>(
+          label: 'Time on the right',
+          value: store.get(S.timeDisplay),
+          options: const [(TimeDisplay.total, 'Total length'), (TimeDisplay.remaining, 'Time left')],
+          onChanged: (v) => store.set(S.timeDisplay, v),
+        ),
+        toggle(S.sideSliders, 'Volume & brightness sliders', 'Shown at the screen edges with the controls'),
+        ChoiceRow<SkipAnimation>(
+          label: 'Skip animation',
+          value: store.get(S.skipAnimation),
+          options: const [
+            (SkipAnimation.ripple, 'Ripple'),
+            (SkipAnimation.arrows, 'Arrows'),
+            (SkipAnimation.pulse, 'Pulse'),
+            (SkipAnimation.simple, 'Simple'),
+            (SkipAnimation.off, 'Off'),
+          ],
+          onChanged: (v) => store.set(S.skipAnimation, v),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(onPressed: () => store.reset(S.look), icon: const Icon(Icons.restart_alt_rounded), label: const Text('Restore default look')),
+        ),
+
+        // ---------------- Playback
+        const SectionHeader('Playback', icon: Icons.play_circle_outline_rounded),
+        toggle(S.resume, 'Continue where you left off', 'Every video, in folders and groups'),
+        toggle(S.autoplayNext, 'Play the next video automatically', 'Next in the same folder or group'),
+        ChoiceRow<int>(
+          label: 'Skip step',
+          value: store.get(S.skipSeconds),
+          options: const [(5, '5 s'), (10, '10 s'), (15, '15 s'), (30, '30 s'), (60, '60 s')],
+          onChanged: (v) => store.set(S.skipSeconds, v),
+        ),
+        ChoiceRow<double>(
+          label: 'Starting speed',
+          value: store.get(S.defaultSpeed),
+          options: const [(0.75, '0.75×'), (1.0, '1×'), (1.25, '1.25×'), (1.5, '1.5×'), (2.0, '2×')],
+          onChanged: (v) => store.set(S.defaultSpeed, v),
+        ),
+        toggle(S.askDeleteWhenDone, 'Offer to delete a video when it ends', 'Asks every time; nothing is deleted without your OK'),
+
+        if (Device.isDesktop) ...[
+          const SectionHeader('Mouse & keyboard', icon: Icons.mouse_outlined),
+          toggle(
+            S.gestures,
+            'Mouse gestures',
+            'Double-click for full screen. Drag sideways to seek, up or down for volume (and brightness on the left, where the screen allows)',
+          ),
+          const ListTile(
+            title: Text('Keyboard'),
+            subtitle: Text('Space: play or pause · ← →: skip · ↑ ↓: volume · F: full screen · C: subtitles · Esc: leave full screen'),
+          ),
+        ] else ...[
+          const SectionHeader('Screen & gestures', icon: Icons.screen_rotation_rounded),
+          for (final (o, label, detail) in [
+            (VideoOrientation.auto, 'Match the video', 'Wide videos open in landscape, tall ones in portrait'),
+            (VideoOrientation.landscape, 'Always landscape', null),
+            (VideoOrientation.portrait, 'Always portrait', null),
+            (VideoOrientation.phone, 'Follow the phone', 'Uses your phone\'s auto-rotate setting'),
+          ])
+            RadioRow(label, store.get(S.orientation) == o, () => store.set(S.orientation, o), detail: detail),
+          toggle(
+            S.gestures,
+            'Gestures',
+            'Double-tap the sides to skip, the middle to pause. Swipe sideways to seek, up or down on the left for brightness and on the right for volume',
+          ),
+        ],
+
+        if (Device.isDesktop || isWide(context)) ...[
+          const SectionHeader('Desktop layout', icon: Icons.dashboard_customize_outlined),
+          DesktopLayoutOptions(store: store, header: false),
+        ],
+
+        // ---------------- Sound & music
+        const SectionHeader('Sound & music', icon: Icons.graphic_eq_rounded),
+        ListTile(
+          leading: const Icon(Icons.equalizer_rounded),
+          title: const Text('Equalizer'),
+          subtitle: Text(store.get(S.eqOn) ? '10 bands, 16 presets + yours, bass, treble, balance, width, mono' : 'Off'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => EqualizerSheet.show(context, store, () async {}), // applied when the next video or song opens
+        ),
+        ChoiceRow<VisualizerStyle>(
+          label: 'Music visualizer',
+          detail: 'Moves with the real sound of each song',
+          value: store.get(S.visualizer),
+          options: [for (final e in visualizerNames.entries) (e.key, e.value)],
+          onChanged: (v) => store.set(S.visualizer, v),
+        ),
+        SwitchListTile(
+          title: const Text('Use my accent colour'),
+          subtitle: const Text('Paint every visualizer in your accent colour instead of its own'),
+          value: store.get(S.visualizerAccent),
+          onChanged: (v) => store.set(S.visualizerAccent, v),
+        ),
+        toggle(S.lightEffects, 'Light effects', 'Simpler glow at 30 frames a second, smoother on slower phones'),
+        SliderRow(
+          label: 'Visualizer intensity',
+          value: store.get(S.visualizerIntensity),
+          min: 0.4,
+          max: 2,
+          divisions: 16,
+          fallback: 1,
+          format: pct,
+          onChanged: (v) => store.set(S.visualizerIntensity, v),
+        ),
+
+        // ---------------- Subtitles
+        const SectionHeader('Subtitles', icon: Icons.closed_caption_outlined),
+        _SubtitlePreview(store: store),
+        SliderRow(
+          label: 'Size',
+          value: store.get(S.subtitleScale),
+          min: 0.5,
+          max: 2.5,
+          divisions: 20,
+          fallback: 1,
+          format: pct,
+          onChanged: (v) => store.set(S.subtitleScale, v),
+        ),
+        const ListTile(title: Text('Colour')),
+        ColorChooser(value: Color(store.get(S.subtitleColor)), presets: Tokens.subtitleColors, onChanged: (c) => store.set(S.subtitleColor, c.toARGB32())),
+        SliderRow(
+          label: 'Background',
+          value: store.get(S.subtitleBg),
+          min: 0,
+          max: 1,
+          divisions: 20,
+          fallback: 0.55,
+          format: pct,
+          onChanged: (v) => store.set(S.subtitleBg, v),
+        ),
+        SliderRow(
+          label: 'Height from bottom',
+          value: store.get(S.subtitleLift),
+          min: 0,
+          max: 30,
+          divisions: 30,
+          fallback: 4,
+          format: (v) => '${v.round()}%',
+          onChanged: (v) => store.set(S.subtitleLift, v),
+        ),
+        toggle(S.subtitleBold, 'Bold text'),
+
+        // ---------------- Privacy
+        const SectionHeader('Privacy', icon: Icons.shield_outlined),
+        const ListTile(
+          leading: Icon(Icons.wifi_off_rounded),
+          title: Text('No internet access'),
+          subtitle: Text('ShowBo has no permission to go online. Your history and groups stay on this device and are not backed up.'),
+        ),
+        toggle(S.history, 'Remember what I watch', 'Off = private mode: no progress or watched marks are saved'),
+        ListTile(
+          leading: const Icon(Icons.history_toggle_off_rounded),
+          title: const Text('Clear watch history'),
+          subtitle: const Text('Forget progress and watched marks. Groups are kept.'),
+          onTap: () async {
+            if (await confirm(context, 'Clear watch history?', 'Every video will start from the beginning and lose its watched mark.', 'Clear')) {
+              store.clearHistory();
+            }
+          },
+        ),
+
+        // ---------------- About
+        const SectionHeader('About', icon: Icons.info_outline_rounded),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.gap, Tokens.pad * 1.5, Tokens.pad * 2),
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: t.colorScheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(ShowBoStyle.of(context).radius)),
+            child: Padding(
+              padding: const EdgeInsets.all(Tokens.pad * 1.5),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('ShowBo', style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.3)),
+                  Text('Video Player · $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
+                  const SizedBox(height: Tokens.pad),
+                  Text(
+                    'A private media player. Everything stays on your device: no internet, no ads, no tracking.',
+                    style: t.textTheme.bodyMedium?.copyWith(height: 1.5, color: t.colorScheme.onSurface.withValues(alpha: 0.8)),
+                  ),
+                  const SizedBox(height: Tokens.pad * 1.5),
+                  const Divider(height: 1),
+                  const SizedBox(height: Tokens.pad),
+                  Text('CRAFTED BY', style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.6, color: t.colorScheme.onSurfaceVariant)),
+                  const SizedBox(height: 2),
+                  Text(
+                    'SuBHo',
+                    style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, color: t.colorScheme.primary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  /// Phone: one long list. Large screen: sections down the left, the chosen section on the right.
+  Widget _layout(BuildContext context, List<Widget> children) => isWide(context)
+      ? _SectionedSettings(bottomPadding: bottomPadding, children: children)
+      : ListView(
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          children: children,
+        );
+}
+
+class _SectionedSettings extends StatefulWidget {
+  const _SectionedSettings({required this.children, required this.bottomPadding});
+  final List<Widget> children;
+  final double bottomPadding;
+  @override
+  State<_SectionedSettings> createState() => _SectionedSettingsState();
+}
+
+class _SectionedSettingsState extends State<_SectionedSettings> {
+  int _at = 0;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final sections = <(SectionHeader, List<Widget>)>[];
+    for (final w in widget.children) {
+      if (w is SectionHeader) {
+        sections.add((w, [w]));
+      } else if (sections.isNotEmpty) {
+        sections.last.$2.add(w);
+      }
+    }
+    if (sections.isEmpty) return ListView(children: widget.children);
+    final at = _at.clamp(0, sections.length - 1);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 260,
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: Tokens.pad),
+            children: [
+              for (final (i, (h, _)) in sections.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Tokens.gap / 2),
+                  child: ListTile(
+                    dense: true,
+                    selected: i == at,
+                    selectedTileColor: cs.primary.withValues(alpha: 0.14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm)),
+                    leading: Icon(h.icon ?? Icons.tune_rounded, size: 20),
+                    title: Text(h.text),
+                    onTap: () => setState(() => _at = i),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView(
+                key: ValueKey(at),
+                padding: EdgeInsets.only(bottom: widget.bottomPadding),
+                children: sections[at].$2,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Large screens: how the sidebar and video grid look. Also opened by right-clicking the sidebar.
+class DesktopLayoutOptions extends StatelessWidget {
+  const DesktopLayoutOptions({super.key, required this.store, this.header = true});
+  final AppStore store;
+  final bool header; // off inside Settings, which gives it a section of its own
+
+  static const _all = {
+    'home': (Icons.home_rounded, 'Home'),
+    'folders': (Icons.folder_rounded, 'Folders'),
+    'videos': (Icons.video_library_rounded, 'Videos'),
+    'music': (Icons.library_music_rounded, 'Music'),
+    'groups': (Icons.bookmarks_rounded, 'Groups'),
+  };
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final shown = [
+        for (final k in store.get(S.deskSections).split(','))
+          if (_all.containsKey(k)) k,
+      ];
+      final order = [
+        ...shown,
+        for (final k in _all.keys)
+          if (!shown.contains(k)) k,
+      ];
+      void save(List<String> order, Set<String> on) => store.set(S.deskSections, order.where(on.contains).join(','));
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (header) const SectionHeader('Desktop layout', icon: Icons.dashboard_customize_outlined),
+          SwitchListTile(title: const Text('Sidebar on the right'), value: store.get(S.deskSidebarRight), onChanged: (v) => store.set(S.deskSidebarRight, v)),
+          SwitchListTile(
+            title: const Text('Compact sidebar'),
+            subtitle: const Text('Icons only, more room for videos'),
+            value: store.get(S.deskCompact),
+            onChanged: (v) => store.set(S.deskCompact, v),
+          ),
+          ChoiceRow<TileSize>(
+            label: 'Thumbnail size',
+            value: store.get(S.deskTile),
+            options: const [(TileSize.small, 'Small'), (TileSize.medium, 'Medium'), (TileSize.large, 'Large')],
+            onChanged: (v) => store.set(S.deskTile, v),
+          ),
+          const ListTile(title: Text('Sidebar sections'), subtitle: Text('Tick the ones to show; drag to reorder. Settings is always at the foot.')),
+          ReorderableListView(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            onReorderItem: (from, to) {
+              final next = [...order];
+              next.insert(to, next.removeAt(from));
+              save(next, shown.toSet());
+            },
+            children: [
+              for (final (i, k) in order.indexed)
+                CheckboxListTile(
+                  key: ValueKey(k),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: shown.contains(k),
+                  // At least one section stays, so the sidebar is never empty.
+                  onChanged: shown.length == 1 && shown.contains(k) ? null : (v) => save(order, v! ? ({...shown, k}) : ({...shown}..remove(k))),
+                  title: Row(
+                    children: [
+                      Icon(_all[k]!.$1, size: 20),
+                      const SizedBox(width: Tokens.pad),
+                      Text(_all[k]!.$2),
+                    ],
+                  ),
+                  secondary: ReorderableDragStartListener(index: i, child: const Icon(Icons.drag_indicator_rounded)),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.all(Tokens.pad),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => store.reset(S.desktop),
+                icon: const Icon(Icons.restart_alt_rounded),
+                label: const Text('Reset desktop layout'),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _SubtitlePreview extends StatelessWidget {
+  const _SubtitlePreview({required this.store});
+  final AppStore store;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 2, vertical: Tokens.gap),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(ShowBoStyle.of(context).radius),
+      child: Container(
+        height: 120,
+        color: const Color(0xFF2A3A4A),
+        alignment: Alignment(0, 1 - store.get(S.subtitleLift) / 30 * 1.6 - 0.2),
+        child: Text(
+          'This is how subtitles look',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 16 * store.get(S.subtitleScale),
+            color: Color(store.get(S.subtitleColor)),
+            fontWeight: store.get(S.subtitleBold) ? FontWeight.w700 : FontWeight.normal,
+            backgroundColor: Color.fromRGBO(0, 0, 0, store.get(S.subtitleBg)),
+          ),
+        ),
+      ),
+    ),
+  );
+}
