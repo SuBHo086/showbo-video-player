@@ -228,8 +228,10 @@ class Device {
     if (isDesktop) {
       final path = launchArgs.where((a) => !a.startsWith('-')).firstOrNull;
       launchArgs = const [];
-      if (path == null || !File(path).existsSync()) return null;
-      return OpenedFile.fromMap({'uri': Uri.file(path).toString(), 'name': path.split(RegExp(r'[\\/]')).last, 'type': ''});
+      if (path != null && File(path).existsSync()) {
+        return OpenedFile.fromMap({'uri': Uri.file(path).toString(), 'name': path.split(RegExp(r'[\\/]')).last, 'type': ''});
+      }
+      // else: maybe a file double-clicked while the app was still starting, kept by the window for us
     }
     final m = await _ch.invokeMapMethod<Object?, Object?>('takeOpened');
     return m == null ? null : OpenedFile.fromMap(m);

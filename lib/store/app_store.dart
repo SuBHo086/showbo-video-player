@@ -13,6 +13,9 @@ enum ProgressStyle { straight, curved }
 
 enum ControlsPosition { bottom, top }
 
+/// Where the play controls sit: classic one row, floating above the panel, stacked in their own row, or in the centre of the picture.
+enum BarLayout { classic, floating, stacked, centre }
+
 enum Motion { smooth, reduced }
 
 enum TimeDisplay { total, remaining }
@@ -96,6 +99,7 @@ abstract final class S {
   static const timeline = NumSetting('timeline', 4, 2, 10);
   static const progressStyle = EnumSetting('progressStyle', ProgressStyle.straight, ProgressStyle.values);
   static const controlsPosition = EnumSetting('controlsPosition', ControlsPosition.bottom, ControlsPosition.values);
+  static const barLayout = EnumSetting('barLayout', BarLayout.floating, BarLayout.values);
   static const autoHide = IntSetting('autoHide', 3, 0, 10); // seconds, 0 = never
   static const motion = EnumSetting('motion', Motion.smooth, Motion.values);
   static const sideSliders = BoolSetting('sideSliders', true);
@@ -166,6 +170,7 @@ abstract final class S {
     timeline,
     progressStyle,
     controlsPosition,
+    barLayout,
     autoHide,
     motion,
     sideSliders,
@@ -222,6 +227,7 @@ abstract final class S {
     timeline,
     progressStyle,
     controlsPosition,
+    barLayout,
     autoHide,
     motion,
     sideSliders,

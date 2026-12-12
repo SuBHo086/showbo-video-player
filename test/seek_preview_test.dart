@@ -1,0 +1,141 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:showbo/engine/playback_engine.dart';
+import 'package:showbo/library/library.dart';
+import 'package:showbo/platform/device.dart';
+import 'package:showbo/store/app_store.dart';
+import 'package:showbo/ui/player_screen.dart';
+import 'package:showbo/ui/tokens.dart';
+import 'package:showbo/ui/widgets.dart';
+
+class _Engine extends ChangeNotifier implements PlaybackEngine {
+  @override
+  final ValueNotifier<Duration> position = ValueNotifier(const Duration(seconds: 10));
+  @override
+  Duration get duration => const Duration(minutes: 10);
+  Duration? sought;
+  @override
+  Future<void> seek(Duration to) async => sought = to;
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+void main() {
+  fullScreenTest();
+  for (final curved in [false, true]) {
+    testWidgets('dragging the ${curved ? 'curved' : 'straight'} bar shows the time above it', (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('showbo/device'),
+        (call) async => null, // no picture: the time still shows
+      );
+      final store = AppStore.memory();
+      final engine = _Engine();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: Tokens.theme(Brightness.dark, store),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: 600,
+                child: AnimatedOpacity(
+                  opacity: 1,
+                  duration: const Duration(milliseconds: 200),
+                  child: Glass(
+                    child: PlayerTimeline(engine: engine, store: store, onScrub: () {}, curved: curved, previewUri: 'file:///x.mp4'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final bar = tester.getRect(find.byType(PlayerTimeline));
+      final g = await tester.startGesture(Offset(bar.left + 40, bar.top + 20));
+      await g.moveBy(const Offset(150, 0));
+      await tester.pump();
+      await g.moveBy(const Offset(100, 0));
+      await tester.pump();
+      final shown = find.textContaining(':');
+      expect(shown.evaluate().length, greaterThanOrEqualTo(3), reason: 'two time labels under the bar plus the preview');
+      final above = [for (var i = 0; i < shown.evaluate().length; i++) tester.getRect(shown.at(i))].where((r) => r.bottom <= bar.top + 1 && r.top >= 0);
+      expect(above, isNotEmpty, reason: 'the preview sits above the bar, on screen');
+      await g.up();
+      await tester.pump();
+      expect(engine.sought, isNotNull);
+    });
+  }
+}
+
+class _FullEngine extends _Engine {
+  @override
+  bool get hasMedia => true;
+  @override
+  bool get playing => false;
+  @override
+  bool get buffering => false;
+  @override
+  bool get muted => false;
+  @override
+  double get rate => 1;
+  @override
+  String? get error => null;
+  @override
+  String? get subtitleId => null;
+  @override
+  List<EngineTrack> get audioTracks => const [];
+  @override
+  List<EngineTrack> get subtitleTracks => const [];
+  @override
+  bool get completed => false;
+  @override
+  bool? get isLandscape => true;
+  @override
+  Future<void> open(Uri uri, {String? title, Duration? start}) async {}
+  @override
+  Future<void> setPicture({required int brightness, required int contrast, required int saturation, required int gamma, required int hue}) async {}
+  @override
+  Future<void> setSound(SoundSettings sound) async {}
+  @override
+  Future<void> setRate(double rate) async {}
+  @override
+  Future<void> close() async {}
+  @override
+  Widget buildView({required SubtitleLook look, required BoxFit fit}) => const ColoredBox(color: Color(0xFF000000));
+}
+
+void fullScreenTest() {
+  testWidgets('the preview shows on screen in the real player', (tester) async {
+    tester.view.physicalSize = const Size(1600, 720);
+    tester.view.devicePixelRatio = 1;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('showbo/device'), (call) async => null);
+    final store = AppStore.memory();
+    final engine = _FullEngine();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: Tokens.theme(Brightness.dark, store),
+        home: PlayerScreen(
+          engine: engine,
+          store: store,
+          library: Library(store),
+          items: const [VideoItem(id: 1, uri: 'file:///x.mp4', name: 'x.mp4', folder: '', duration: Duration.zero, size: 0, width: 0, height: 0)],
+          index: 0,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    final bar = tester.getRect(find.byType(PlayerTimeline));
+    final g = await tester.startGesture(Offset(bar.left + 60, bar.top + 20));
+    await g.moveBy(const Offset(150, 0));
+    await tester.pump();
+    await g.moveBy(const Offset(100, 0));
+    await tester.pump();
+    final shown = find.textContaining(':');
+    final rects = [for (var i = 0; i < shown.evaluate().length; i++) tester.getRect(shown.at(i))];
+    expect(rects.where((r) => r.bottom <= bar.top + 1 && r.top >= 0), isNotEmpty);
+    await g.up();
+    await tester.pump(const Duration(seconds: 10));
+  });
+}

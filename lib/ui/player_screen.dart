@@ -85,6 +85,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    _owner?._handOver(); // a file opened from outside replaces a video that was already playing
+    _owner = this;
     e.addListener(_onEngine);
     e.position.addListener(_onPosition);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -93,29 +95,42 @@ class _PlayerScreenState extends State<PlayerScreen> {
     Device.brightnessSupported().then((ok) {
       if (mounted && !ok) setState(() => _canBrightness = false);
     });
-    _play(_i);
+    _play(_i, first: true);
   }
 
   @override
   void dispose() {
-    _save();
     e.removeListener(_onEngine);
     e.position.removeListener(_onPosition);
     _hide?.cancel();
     _hintTimer?.cancel();
     _resumeTimer?.cancel();
-    e.close();
-    SystemChrome.setPreferredOrientations([]); // back to following the phone
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    Device.setBrightness(null);
-    if (_fullscreen) Device.setFullscreen(false);
+    // A newer player screen may already be playing: then the player and the screen settings are its, not ours.
+    if (_owner == this) {
+      _owner = null;
+      _save();
+      e.close();
+      SystemChrome.setPreferredOrientations([]); // back to following the phone
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      Device.setBrightness(null);
+      if (_fullscreen) Device.setFullscreen(false);
+    }
     _keys.dispose();
     _syncStatus.dispose();
     super.dispose();
   }
 
-  Future<void> _play(int i) async {
-    if (e.hasMedia) _save();
+  /// The player screen in charge of the player. Closing screens only clean up if they still are.
+  static _PlayerScreenState? _owner;
+
+  /// Called on the old screen when a new one takes over: keeps the place in this video, leaves full screen.
+  void _handOver() {
+    _save();
+    if (_fullscreen) Device.setFullscreen(false);
+  }
+
+  Future<void> _play(int i, {bool first = false}) async {
+    if (e.hasMedia && !first) _save();
     setState(() {
       _i = i;
       _rotate = null;
@@ -573,17 +588,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ),
         const SizedBox(width: Tokens.pad),
         Expanded(
-          child: roomy
-              ? const SizedBox()
-              : Padding(
-                  padding: const EdgeInsets.only(top: Tokens.pad),
-                  child: Text(
-                    item.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600, shadows: [Shadow(blurRadius: 8)]),
-                  ),
-                ),
+          child: const SizedBox(), // the title lives in the control panel, where it has the full width
         ),
         const SizedBox(width: Tokens.pad),
         Wrap(
@@ -662,9 +667,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ],
     );
 
-    final bar = _StageBar(
+    final centre = store.get(S.barLayout) == BarLayout.centre;
+    Widget transportOf({bool large = false}) => _Transport(
       engine: e,
       store: store,
+      large: large,
+      onVideo: large || store.get(S.barLayout) == BarLayout.floating,
       onSkip: (f) {
         _skipBy(f);
         _poke();
@@ -673,9 +681,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
       onPrev: widget.items.length > 1 && _i > 0 ? () => _play(_i - 1) : null,
       onNext: widget.items.length > 1 && _i < widget.items.length - 1 ? () => _play(_i + 1) : null,
       showPrevNext: widget.items.length > 1,
-      title: roomy ? item.name : null,
-      tools: tools,
-      previewUri: item.uri,
       frames: _frames
           ? Row(
               mainAxisSize: MainAxisSize.min,
@@ -688,6 +693,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
             )
           : null,
     );
+    final bar = _StageBar(
+      engine: e,
+      store: store,
+      transport: transportOf(),
+      onUse: _poke,
+      title: item.name,
+      narrow: !roomy,
+      tools: tools,
+      atTop: top,
+      previewUri: item.uri,
+    );
+    // The Centre layout puts the play controls in the middle of the picture, between the side sliders.
+    final middle = centre ? Center(child: transportOf(large: true)) : const SizedBox();
 
     // Computer: keys, mouse movement shows the controls (the pointer hides with them), wheel changes volume.
     return Focus(
@@ -800,51 +818,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                       child: _Btn(icon: Icons.lock_rounded, label: 'Unlock controls', onTap: () => setState(() => _locked = false)),
                                     ),
                                   )
-                                : Column(
-                                    children: [
-                                      top ? bar : topRow,
-                                      Expanded(
-                                        child: store.get(S.sideSliders)
-                                            ? Row(
-                                                children: [
-                                                  _SideSlider(
-                                                    icon: _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                                                    label: 'Volume',
-                                                    value: _volume,
-                                                    onChanged: (v) {
-                                                      _setVolume(v);
-                                                      _poke();
-                                                    },
-                                                  ),
-                                                  const Spacer(),
-                                                  if (_canBrightness)
-                                                    _SideSlider(
-                                                      icon: Icons.light_mode_rounded,
-                                                      label: 'Brightness',
-                                                      value: _brightness,
-                                                      onChanged: (v) {
-                                                        _setBrightness(v);
-                                                        _poke();
-                                                      },
-                                                    ),
-                                                ],
-                                              )
-                                            : const SizedBox(),
-                                      ),
-                                      if (_resumedAt != null)
-                                        Padding(
-                                          padding: const EdgeInsets.only(bottom: Tokens.gap),
-                                          child: _ResumePill(
-                                            at: _resumedAt!,
-                                            onStartOver: () {
-                                              e.seek(Duration.zero);
-                                              setState(() => _resumedAt = null);
-                                            },
-                                          ),
-                                        ),
-                                      top ? topRow : bar,
-                                    ],
-                                  ),
+                                : _controls(topRow: topRow, bar: bar, middle: middle, top: top, beside: roomy),
                           ),
                         ),
                       ],
@@ -856,6 +830,85 @@ class _PlayerScreenState extends State<PlayerScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  /// The controls around the picture. On wide screens the volume and brightness sliders run down the edges
+  /// beside the panel, so neither squeezes the other; on narrow ones they sit above it.
+  Widget _controls({required Widget topRow, required Widget bar, required Widget middle, required bool top, required bool beside}) {
+    final sliders = store.get(S.sideSliders);
+    final volume = _SideSlider(
+      icon: _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+      label: 'Volume',
+      value: _volume,
+      onChanged: (v) {
+        _setVolume(v);
+        _poke();
+      },
+    );
+    final brightness = _SideSlider(
+      icon: Icons.light_mode_rounded,
+      label: 'Brightness',
+      value: _brightness,
+      onChanged: (v) {
+        _setBrightness(v);
+        _poke();
+      },
+    );
+    final resume = _resumedAt == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(bottom: Tokens.gap),
+            child: _ResumePill(
+              at: _resumedAt!,
+              onStartOver: () {
+                e.seek(Duration.zero);
+                setState(() => _resumedAt = null);
+              },
+            ),
+          );
+    Widget row(Widget centre) => Row(
+      children: [
+        if (sliders) ...[volume, const SizedBox(width: Tokens.pad)],
+        Expanded(child: centre),
+        if (sliders && _canBrightness) ...[const SizedBox(width: Tokens.pad), brightness],
+      ],
+    );
+    if (beside) {
+      return Column(
+        children: [
+          if (!top) ...[topRow, const SizedBox(height: Tokens.pad)],
+          Expanded(
+            child: row(
+              Column(
+                children: [
+                  if (top) bar,
+                  Expanded(child: middle),
+                  ?resume,
+                  if (!top) bar,
+                ],
+              ),
+            ),
+          ),
+          if (top) ...[const SizedBox(height: Tokens.pad), topRow],
+        ],
+      );
+    }
+    return Column(
+      children: [
+        top ? bar : topRow,
+        // Too narrow for play controls between the sliders: they go centred below them.
+        Expanded(
+          child: Column(
+            children: [
+              Expanded(flex: 3, child: row(const SizedBox())),
+              Expanded(flex: 2, child: middle),
+            ],
+          ),
+        ),
+        ?resume,
+        top ? topRow : bar,
+      ],
     );
   }
 
@@ -982,8 +1035,9 @@ class _SpeedChip extends StatelessWidget {
 
 /// Video name and the clock time it will end, left of the transport.
 class _TitleBlock extends StatelessWidget {
-  const _TitleBlock({required this.title, required this.engine});
+  const _TitleBlock({required this.title, required this.engine, this.lines = 1});
   final String title;
+  final int lines;
   final PlaybackEngine engine;
   @override
   Widget build(BuildContext context) {
@@ -994,7 +1048,7 @@ class _TitleBlock extends StatelessWidget {
       children: [
         Text(
           title,
-          maxLines: 1,
+          maxLines: lines,
           overflow: TextOverflow.ellipsis,
           style: tt.titleSmall?.copyWith(color: cs.onSurface),
         ),
@@ -1015,8 +1069,9 @@ class _TitleBlock extends StatelessWidget {
 }
 
 /// Approved bottom panel: timeline (straight or curved) with times at its ends, transport centred.
-class _StageBar extends StatelessWidget {
-  const _StageBar({
+/// Play, pause and skip (or the frame-by-frame controls), shared by every bar layout.
+class _Transport extends StatelessWidget {
+  const _Transport({
     required this.engine,
     required this.store,
     required this.onSkip,
@@ -1024,10 +1079,9 @@ class _StageBar extends StatelessWidget {
     required this.onPrev,
     required this.onNext,
     required this.showPrevNext,
-    required this.title,
-    required this.tools,
-    this.previewUri,
     this.frames,
+    this.large = false,
+    this.onVideo = false,
   });
   final PlaybackEngine engine;
   final AppStore store;
@@ -1035,24 +1089,27 @@ class _StageBar extends StatelessWidget {
   final VoidCallback onUse;
   final VoidCallback? onPrev, onNext;
   final bool showPrevNext;
-  final String? title; // null: the title is in the top row and the tools get their own row
-  final Widget tools;
-  final String? previewUri; // the video, for pictures above the progress bar while seeking
-  final Widget? frames; // frame-by-frame controls in place of the play controls
+  final Widget? frames;
+  final bool large; // the Centre layout: bigger, in the middle of the picture
+  final bool onVideo; // drawn straight on the picture (white) rather than on the panel
 
   @override
   Widget build(BuildContext context) {
+    if (frames != null) return frames!;
     final e = engine, st = ShowBoStyle.of(context), cs = Theme.of(context).colorScheme;
     final skip = store.get(S.skipSeconds);
     final curved = store.get(S.progressStyle) == ProgressStyle.curved;
+    final scale = large ? Tokens.centreScale : 1.0;
     final (back, fwd) = switch (skip) {
       5 => (Icons.replay_5_rounded, Icons.forward_5_rounded),
       10 => (Icons.replay_10_rounded, Icons.forward_10_rounded),
       30 => (Icons.replay_30_rounded, Icons.forward_30_rounded),
       _ => (Icons.fast_rewind_rounded, Icons.fast_forward_rounded),
     };
+    Widget btn(IconData icon, String label, VoidCallback? onTap) =>
+        IconButton(tooltip: label, iconSize: st.icon * scale, color: onVideo ? Colors.white : cs.onSurface, onPressed: onTap, icon: Icon(icon));
     final play = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Tokens.pad),
+      padding: EdgeInsets.symmetric(horizontal: Tokens.pad * scale),
       child: DecoratedBox(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
@@ -1070,11 +1127,11 @@ class _StageBar extends StatelessWidget {
               : null,
         ),
         child: SizedBox.square(
-          dimension: st.playSize,
+          dimension: st.playSize * scale,
           child: IconButton(
             style: IconButton.styleFrom(backgroundColor: cs.primary.withValues(alpha: 0.22)),
             tooltip: e.playing ? 'Pause' : 'Play',
-            iconSize: st.icon * 1.4,
+            iconSize: st.icon * 1.4 * scale,
             color: Colors.white,
             icon: Icon(e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
             onPressed: () {
@@ -1085,43 +1142,113 @@ class _StageBar extends StatelessWidget {
         ),
       ),
     );
-    return ConstrainedBox(
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showPrevNext) btn(Icons.skip_previous_rounded, 'Previous video', onPrev),
+        btn(back, 'Back $skip seconds', () => onSkip(false)),
+        play,
+        btn(fwd, 'Forward $skip seconds', () => onSkip(true)),
+        if (showPrevNext) btn(Icons.skip_next_rounded, 'Next video', onNext),
+      ],
+    );
+  }
+}
+
+/// The bottom (or top) control panel, in the layout the user picked in Settings.
+class _StageBar extends StatelessWidget {
+  const _StageBar({
+    required this.engine,
+    required this.store,
+    required this.transport,
+    required this.onUse,
+    required this.title,
+    required this.narrow,
+    required this.tools,
+    required this.atTop,
+    this.previewUri,
+  });
+  final PlaybackEngine engine;
+  final AppStore store;
+  final Widget transport;
+  final VoidCallback onUse;
+  final String title;
+  final bool narrow; // a phone held upright: the title gets its own line and the tools their own row
+  final Widget tools;
+  final bool atTop; // the panel is at the top of the screen
+  final String? previewUri; // the video, for pictures above the progress bar while seeking
+
+  @override
+  Widget build(BuildContext context) {
+    final e = engine;
+    final curved = store.get(S.progressStyle) == ProgressStyle.curved;
+    final timeline = PlayerTimeline(engine: e, store: store, onScrub: onUse, curved: curved, previewUri: previewUri);
+    Widget panel(List<Widget> children) => ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: Tokens.barMaxWidth),
       child: Glass(
         padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.pad, Tokens.pad * 1.5, Tokens.gap),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            PlayerTimeline(engine: e, store: store, onScrub: onUse, curved: curved, previewUri: previewUri),
-            Row(
-              children: [
-                Expanded(
-                  child: title == null ? const SizedBox() : _TitleBlock(title: title!, engine: e),
-                ),
-                if (frames != null)
-                  frames!
-                else ...[
-                  if (showPrevNext) _Btn(icon: Icons.skip_previous_rounded, label: 'Previous video', onTap: onPrev),
-                  _Btn(icon: back, label: 'Back $skip seconds', onTap: () => onSkip(false)),
-                  play,
-                  _Btn(icon: fwd, label: 'Forward $skip seconds', onTap: () => onSkip(true)),
-                  if (showPrevNext) _Btn(icon: Icons.skip_next_rounded, label: 'Next video', onTap: onNext),
-                ],
-                Expanded(
-                  child: title == null
-                      ? const SizedBox()
-                      : Align(
-                          alignment: Alignment.centerRight,
-                          child: FittedBox(child: tools),
-                        ),
-                ),
-              ],
-            ),
-            if (title == null) tools,
-          ],
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
       ),
     );
+    // Wide: title on the left and tools on the right. Upright phone: the title on its own line above the
+    // progress bar (up to two lines) and the tools on their own row below it.
+    final head = narrow
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: Tokens.gap / 2),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _TitleBlock(title: title, engine: e, lines: 2),
+            ),
+          )
+        : null;
+    final info = narrow
+        ? tools
+        : Row(
+            children: [
+              Expanded(
+                child: _TitleBlock(title: title, engine: e),
+              ),
+              const SizedBox(width: Tokens.pad),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(child: tools),
+                ),
+              ),
+            ],
+          );
+    return switch (store.get(S.barLayout)) {
+      BarLayout.classic =>
+        narrow
+            ? panel([?head, timeline, transport, tools])
+            : panel([
+                timeline,
+                Row(
+                  children: [
+                    Expanded(
+                      child: _TitleBlock(title: title, engine: e),
+                    ),
+                    transport,
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(child: tools),
+                      ),
+                    ),
+                  ],
+                ),
+              ]),
+      BarLayout.stacked => panel([?head, transport, timeline, info]),
+      BarLayout.floating => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!atTop) ...[transport, const SizedBox(height: Tokens.gap)],
+          panel([?head, timeline, info]),
+          if (atTop) ...[const SizedBox(height: Tokens.gap), transport],
+        ],
+      ),
+      BarLayout.centre => panel([?head, timeline, info]), // the play controls sit in the middle of the picture
+    };
   }
 }
 
@@ -1198,37 +1325,41 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
     final pic = _shown == null ? null : _pictures[_shown];
     final t = Theme.of(context);
     const w = Tokens.previewWidth, pad = _ArcPainter.pad;
-    return CompositedTransformFollower(
-      link: _link,
-      targetAnchor: Alignment.topLeft,
-      followerAnchor: Alignment.bottomCenter,
-      offset: Offset((pad + frac * (width - pad * 2)).clamp(w / 2, math.max(w / 2, width - w / 2)), -Tokens.gap),
-      child: IgnorePointer(
-        child: SizedBox(
-          width: w,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (pic != null)
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(Tokens.radiusSm),
-                  child: DecoratedBox(
-                    decoration: const BoxDecoration(color: Colors.black),
-                    child: Image.memory(pic, width: w, fit: BoxFit.contain, gaplessPlayback: true),
+    // Align: the overlay would otherwise stretch the preview to the whole screen, pushing it off the top.
+    return Align(
+      alignment: Alignment.topLeft,
+      child: CompositedTransformFollower(
+        link: _link,
+        targetAnchor: Alignment.topLeft,
+        followerAnchor: Alignment.bottomCenter,
+        offset: Offset((pad + frac * (width - pad * 2)).clamp(w / 2, math.max(w / 2, width - w / 2)), -Tokens.gap),
+        child: IgnorePointer(
+          child: SizedBox(
+            width: w,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (pic != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(Tokens.radiusSm),
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(color: Colors.black),
+                      child: Image.memory(pic, width: w, fit: BoxFit.contain, gaplessPlayback: true),
+                    ),
+                  ),
+                const SizedBox(height: Tokens.gap / 2),
+                DecoratedBox(
+                  decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(Tokens.radiusSm)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Tokens.gap, vertical: Tokens.gap / 2),
+                    child: Text(
+                      formatTime(at),
+                      style: t.textTheme.labelLarge?.copyWith(color: Colors.white, fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
                   ),
                 ),
-              const SizedBox(height: Tokens.gap / 2),
-              DecoratedBox(
-                decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(Tokens.radiusSm)),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: Tokens.gap, vertical: Tokens.gap / 2),
-                  child: Text(
-                    formatTime(at),
-                    style: t.textTheme.labelLarge?.copyWith(color: Colors.white, fontFeatures: const [FontFeature.tabularFigures()]),
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

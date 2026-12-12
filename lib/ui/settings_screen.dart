@@ -105,6 +105,12 @@ class SettingsList extends StatelessWidget {
           format: (v) => '${v.round()}',
           onChanged: (v) => store.set(S.timeline, v),
         ),
+        ChoiceRow<BarLayout>(
+          label: 'Play controls',
+          value: store.get(S.barLayout),
+          options: const [(BarLayout.classic, 'Classic'), (BarLayout.floating, 'Floating'), (BarLayout.stacked, 'Stacked'), (BarLayout.centre, 'Centre')],
+          onChanged: (v) => store.set(S.barLayout, v),
+        ),
         ChoiceRow<ControlsPosition>(
           label: 'Control panel',
           value: store.get(S.controlsPosition),
@@ -168,7 +174,9 @@ class SettingsList extends StatelessWidget {
           ),
           const ListTile(
             title: Text('Keyboard'),
-            subtitle: Text('Space: play or pause · ← →: skip · ↑ ↓: volume · F: full screen · C: subtitles · M: mute · , .: frame by frame · + − 0: zoom (or Ctrl + wheel) · Esc: leave full screen'),
+            subtitle: Text(
+              'Space: play or pause · ← →: skip · ↑ ↓: volume · F: full screen · C: subtitles · M: mute · , .: frame by frame · + − 0: zoom (or Ctrl + wheel) · Esc: leave full screen',
+            ),
           ),
         ] else ...[
           const SectionHeader('Screen & gestures', icon: Icons.screen_rotation_rounded),

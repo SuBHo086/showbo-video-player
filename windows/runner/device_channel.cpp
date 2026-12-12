@@ -23,6 +23,7 @@
 // clang-format on
 
 #include <flutter/method_channel.h>
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
@@ -577,12 +578,21 @@ class Device : public std::enable_shared_from_this<Device> {
   }
 
   // Another ShowBo started with a file (double-clicked in Explorer) handed it over: play it here.
+  // If the app is still starting and not listening yet, the file waits until it asks ("takeOpened").
   void Opened(const std::wstring& path) {
-    channel_->InvokeMethod("opened", std::make_unique<EncodableValue>(EncodableMap{
-                                         {"uri", FileUri(path)},
-                                         {"name", Utf8(fs::path(path).filename().wstring())},
-                                         {"type", std::string()},
-                                     }));
+    EncodableMap file{
+        {"uri", FileUri(path)},
+        {"name", Utf8(fs::path(path).filename().wstring())},
+        {"type", std::string()},
+    };
+    std::weak_ptr<Device> weak = weak_from_this();
+    auto keep = [weak, file] {
+      if (auto self = weak.lock()) self->waiting_ = file;
+    };
+    channel_->InvokeMethod("opened", std::make_unique<EncodableValue>(file),
+                           std::make_unique<flutter::MethodResultFunctions<EncodableValue>>(
+                               nullptr, [keep](const std::string&, const std::string&, const EncodableValue*) { keep(); },
+                               [keep] { keep(); }));
   }
 
  private:
@@ -749,6 +759,9 @@ class Device : public std::enable_shared_from_this<Device> {
         self->Answer(r, data ? EncodableValue(EncodableMap{{"fps", kFps}, {"bands", kBands}, {"data", std::move(*data)}})
                              : EncodableValue());
       });
+    } else if (m == "takeOpened") {
+      r->Success(waiting_ ? EncodableValue(*waiting_) : EncodableValue());
+      waiting_.reset();
     } else if (m == "frameAt") {
       const auto path = PathFromUri(StringArg(call, "uri"));
       const int64_t ms = IntArg(call, "ms");
@@ -951,6 +964,7 @@ class Device : public std::enable_shared_from_this<Device> {
   std::unique_ptr<Worker> slow_ = std::make_unique<Worker>();
   std::unique_ptr<Worker> preview_ = std::make_unique<Worker>();
   Previewer previewer_;  // only touched on preview_
+  std::optional<EncodableMap> waiting_;  // a handed-over file the app wasn't ready for yet (UI thread only)
   wm::SystemMediaTransportControls smtc_{nullptr};
   std::atomic<int64_t> shown_song_{-1};
   std::atomic<int> wanted_brightness_{-1};
