@@ -178,7 +178,7 @@ class Worker {
 // ---------------------------------------------------------------- the library
 
 const std::set<std::wstring> kVideoExt = {L".mp4", L".mkv", L".avi", L".mov", L".wmv", L".webm", L".m4v",
-                                          L".flv", L".ts", L".m2ts", L".mts", L".mpg", L".mpeg", L".3gp", L".ogv"};
+                                          L".flv", L".ts", L".m2ts", L".mts", L".mpg", L".mpeg", L".3gp", L".ogv", L".hevc", L".h265"};
 const std::set<std::wstring> kAudioExt = {L".mp3", L".flac", L".m4a", L".aac", L".ogg", L".oga", L".opus",
                                           L".wav", L".wma", L".aif", L".aiff", L".ape", L".wv"};
 

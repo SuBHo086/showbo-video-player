@@ -924,10 +924,8 @@ class _HeroCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      Marquee(
                         item.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
                       ),
                       if (item.duration > Duration.zero) Text('${formatTime(left)} left', style: const TextStyle(color: Colors.white70, fontSize: 13)),
@@ -996,7 +994,7 @@ class _FolderCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.titleMedium),
+                    Marquee(name, hoverOnly: true, style: t.textTheme.titleMedium),
                     Text(
                       '${items.length} ${items.length == 1 ? 'video' : 'videos'}${watched > 0 ? ' · $watched watched' : ''}',
                       style: t.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
@@ -1424,7 +1422,7 @@ class VideoCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.bodyLarge),
+                        Marquee(item.name, hoverOnly: true, style: t.textTheme.bodyLarge),
                         if (info.isNotEmpty)
                           Text(
                             info,

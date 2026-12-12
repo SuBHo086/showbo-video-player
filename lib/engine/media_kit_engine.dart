@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'codec_sniff.dart';
 import 'playback_engine.dart';
 
 /// libmpv through media_kit.
@@ -17,7 +18,10 @@ class MediaKitEngine extends PlaybackEngine {
       s.playing.listen((v) => _set(() => _playing = v)),
       s.buffering.listen((v) => _set(() => _buffering = v)),
       s.duration.listen((v) => _set(() => _duration = v)),
-      s.position.listen((v) => _position.value = v),
+      s.position.listen((v) {
+        _position.value = v;
+        _maybeSwitch(v);
+      }),
       s.error.listen((v) {
         _set(() => _error = v);
         // mpv also reports problems it recovers from (e.g. the hardware decoder declining, then software taking over).
@@ -34,6 +38,7 @@ class MediaKitEngine extends PlaybackEngine {
         if (w <= 0 || h <= 0) return;
         _video = Size(w.toDouble(), h.toDouble());
         _fitOutput();
+        _pickDecoding(p.pixelformat);
         final turned = ((p.rotate ?? 0) ~/ 90).isOdd; // phone clips are often stored sideways with a rotate flag
         final land = turned ? h >= w : w >= h;
         if (land != _landscape) _set(() => _landscape = land);
@@ -72,6 +77,28 @@ class MediaKitEngine extends PlaybackEngine {
   Size? _video, _shown;
   BoxFit _fit = BoxFit.contain;
   Timer? _sizeTimer;
+  static final _windows = defaultTargetPlatform == TargetPlatform.windows;
+  bool _decodingPicked = false;
+
+  /// Windows: opening a file straight into copy-free decoding (the runner's fast path) stalls the picture
+  /// hand-over on 10-bit frames (HEVC Main10 from phones, most anime encodes) and freezes the window. Switching
+  /// in the first moments, while media_kit is still setting up the picture, crashed about 1 launch in 5. So a file
+  /// whose codec may be 10-bit (see [sniffFile]) opens copying frames and moves to copy-free once it has played a moment.
+  /// Measured on a Vega 8 APU: 4K 10-bit HEVC ~40% of a core instead of 60–120%, 1080p 10-bit ~25%.
+  void _pickDecoding(String? format) {
+    if (!_windows || _decodingPicked || format == null || format.isEmpty) return;
+    _decodingPicked = true;
+    _switchAfter = _position.value + const Duration(milliseconds: 1500);
+  }
+
+  Duration? _switchAfter;
+  void _maybeSwitch(Duration at) {
+    final after = _switchAfter;
+    if (after == null || at < after) return;
+    _switchAfter = null;
+    _np.setProperty('hwdec', 'auto');
+  }
+
   void _fitOutput() {
     if (defaultTargetPlatform != TargetPlatform.windows) return; // Android draws straight to its own surface (and has no setSize)
     _sizeTimer?.cancel();
@@ -156,6 +183,14 @@ class MediaKitEngine extends PlaybackEngine {
       _audioDelay = _subtitleDelay = Duration.zero;
     });
     _position.value = start ?? Duration.zero;
+    if (_windows) {
+      _switchAfter = null;
+      // H.264 and other always-8-bit codecs open copy-free straight away: the copy period keeps 110–230 MB it never
+      // gives back (measured). Anything that can be 10-bit, or that cannot be read, takes the copy period.
+      final fast = uri.isScheme('file') && await sniffFile(uri.toFilePath()) == FastPath.safe;
+      _decodingPicked = fast;
+      await _np.setProperty('hwdec', fast ? 'auto' : 'auto-copy');
+    }
     // Set before the file starts: changing them once it plays makes the first seconds stutter.
     await _np.setProperty('audio-delay', '0');
     await _np.setProperty('sub-delay', '0');

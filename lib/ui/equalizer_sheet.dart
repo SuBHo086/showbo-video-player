@@ -39,7 +39,7 @@ const eqPresets = <String, List<double>>{
 };
 
 /// Full equalizer for video and music: 16 presets + your own, a live curve, 10 bands, preamp,
-/// bass & treble boost, balance, stereo width, mono and distortion protection. Saved, applied everywhere.
+/// bass & treble boost, balance, mono and distortion protection. Saved, applied everywhere.
 class EqualizerSheet extends StatelessWidget {
   const EqualizerSheet({super.key, required this.store, required this.apply});
   final AppStore store;
@@ -227,17 +227,6 @@ class EqualizerSheet extends StatelessWidget {
                         format: (v) => v.abs() < 0.01 ? 'Centre' : '${(v.abs() * 100).round()}% ${v < 0 ? 'left' : 'right'}',
                         onChanged: (v) => set(S.balance, v),
                       ),
-                      if (!store.get(S.mono))
-                        SliderRow(
-                          label: 'Stereo width',
-                          value: store.get(S.stereoWidth),
-                          min: 0,
-                          max: 1,
-                          divisions: 20,
-                          fallback: 0,
-                          format: (v) => v < 0.01 ? 'Normal' : '+${(v * 100).round()}%',
-                          onChanged: (v) => set(S.stereoWidth, v),
-                        ),
                       SwitchListTile(
                         title: const Text('Mono'),
                         subtitle: const Text('Both ears hear everything: for one earbud or hearing in one ear'),

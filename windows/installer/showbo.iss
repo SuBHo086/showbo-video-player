@@ -2,7 +2,7 @@
 ; Per-user install: no administrator prompt, Start menu entry, optional desktop shortcut, uninstall from Settings > Apps.
 ; Run `flutter build windows --release` first; the version below must match pubspec.yaml.
 
-#define AppVersion "0.8.5"
+#define AppVersion "0.8.6"
 #define Build "..\..\build\windows\x64\runner\Release"
 #define Crt "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT"
 
@@ -84,6 +84,10 @@ Root: HKA; Subkey: "Software\Classes\.3gp\OpenWithProgids"; ValueType: string; V
 Root: HKA; Subkey: "Software\Classes\Applications\ShowBo.exe\SupportedTypes"; ValueType: string; ValueName: ".3gp"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.ogv\OpenWithProgids"; ValueType: string; ValueName: "ShowBo.Media"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\Applications\ShowBo.exe\SupportedTypes"; ValueType: string; ValueName: ".ogv"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.hevc\OpenWithProgids"; ValueType: string; ValueName: "ShowBo.Media"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\ShowBo.exe\SupportedTypes"; ValueType: string; ValueName: ".hevc"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.h265\OpenWithProgids"; ValueType: string; ValueName: "ShowBo.Media"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\ShowBo.exe\SupportedTypes"; ValueType: string; ValueName: ".h265"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.mp3\OpenWithProgids"; ValueType: string; ValueName: "ShowBo.Media"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\Applications\ShowBo.exe\SupportedTypes"; ValueType: string; ValueName: ".mp3"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.flac\OpenWithProgids"; ValueType: string; ValueName: "ShowBo.Media"; ValueData: ""; Flags: uninsdeletevalue

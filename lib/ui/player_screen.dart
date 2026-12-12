@@ -895,9 +895,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
           );
     Widget row(Widget centre) => Row(
       children: [
-        if (sliders) ...[volume, const SizedBox(width: Tokens.pad)],
+        // Same sides as the swipes: brightness left, volume right (user's choice, 2026-12-12).
+        if (sliders && _canBrightness) ...[brightness, const SizedBox(width: Tokens.pad)],
         Expanded(child: centre),
-        if (sliders && _canBrightness) ...[const SizedBox(width: Tokens.pad), brightness],
+        if (sliders) ...[const SizedBox(width: Tokens.pad), volume],
       ],
     );
     if (beside) {
@@ -1008,7 +1009,7 @@ class _HintPill extends StatelessWidget {
   }
 }
 
-/// Vertical glass slider at the screen edge (volume left, brightness right), as in the reference design.
+/// Vertical glass slider at the screen edge: brightness left, volume right, the same sides as the swipes.
 class _SideSlider extends StatelessWidget {
   const _SideSlider({required this.icon, required this.label, required this.value, required this.onChanged});
   final IconData icon;
@@ -1072,12 +1073,15 @@ class _TitleBlock extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          title,
-          maxLines: lines,
-          overflow: TextOverflow.ellipsis,
-          style: tt.titleSmall?.copyWith(color: cs.onSurface),
-        ),
+        if (lines == 1)
+          Marquee(title, style: tt.titleSmall?.copyWith(color: cs.onSurface))
+        else
+          Text(
+            title,
+            maxLines: lines,
+            overflow: TextOverflow.ellipsis,
+            style: tt.titleSmall?.copyWith(color: cs.onSurface),
+          ),
         ValueListenableBuilder(
           valueListenable: engine.position,
           builder: (context, pos, _) {

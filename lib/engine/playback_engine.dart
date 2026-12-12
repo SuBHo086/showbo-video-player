@@ -46,40 +46,37 @@ class SoundSettings {
   final double preamp; // dB
   final double bass, treble; // dB boost, 0…12
   final double balance; // -1 left … 1 right
-  final double width; // 0 normal … 1 extra wide
+  final double width; // kept for saved settings; not applied: the bundled engines cannot mix channels
   final bool mono;
   final bool antiClip; // lower the overall level by the largest boost so loud parts don't distort
 
   /// The libmpv audio-filter chain, or '' for none.
+  ///
+  /// The bundled engines (Windows and Android) ship FFmpeg with only the `equalizer` filter: no volume, pan or
+  /// resampler. So gain and balance are an equalizer so wide it is flat (±0.02 dB, 20 Hz–20 kHz), mono is mpv's own
+  /// channel converter, and mpv converts to planar float first because FFmpeg cannot convert inside the graph.
+  /// Stereo width needs channel mixing, which these engines cannot do, so it is not offered.
   String toFilterChain() {
     if (!on) return '';
     String n(double v) => v.toStringAsFixed(1);
-    String c(double v) => v.toStringAsFixed(3);
+    String flat(double db, [String? channel]) => 'equalizer=f=1000:t=q:w=0.001:g=${n(db)}${channel == null ? '' : ':c=$channel'}';
     final parts = <String>[];
     var gain = preamp;
-    if (antiClip) {
-      gain -= [...eq, bass, treble].fold<double>(0, math.max);
-      if (!mono && width > 0) gain -= 20 * math.log(1 + 2 * width) / math.ln10;
-    }
-    if (gain.abs() >= 0.05) parts.add('volume=${n(gain)}dB');
+    if (antiClip) gain -= [...eq, bass, treble].fold<double>(0, math.max);
+    if (gain.abs() >= 0.05) parts.add(flat(gain));
     for (var i = 0; i < eq.length && i < bandsHz.length; i++) {
       if (eq[i].abs() >= 0.05) parts.add('equalizer=f=${bandsHz[i]}:t=o:w=1:g=${n(eq[i])}');
     }
     if (bass >= 0.05) parts.add('equalizer=f=80:t=o:w=2:g=${n(bass)}');
     if (treble >= 0.05) parts.add('equalizer=f=10000:t=o:w=2:g=${n(treble)}');
-    final pan = mono || balance.abs() >= 0.01 || width >= 0.01;
-    if (pan) {
-      final l = balance > 0 ? 1 - balance : 1.0, r = balance < 0 ? 1 + balance : 1.0;
-      if (mono) {
-        parts.add('pan=stereo|c0=${c(l * .5)}*c0+${c(l * .5)}*c1|c1=${c(r * .5)}*c0+${c(r * .5)}*c1');
-      } else {
-        final a = 1 + width, b = width;
-        parts.add('pan=stereo|c0=${c(l * a)}*c0-${c(l * b)}*c1|c1=${c(r * a)}*c1-${c(r * b)}*c0');
-      }
+    if (balance.abs() >= 0.01) {
+      final quieter = math.max(-60.0, 20 * math.log(1 - balance.abs()) / math.ln10); // fully to one side: -60 dB, silent
+      parts.add(flat(quieter, balance > 0 ? 'FL' : 'FR'));
     }
-    if (parts.isEmpty) return '';
-    // pan needs plain stereo in: mpv's own converter downmixes 5.1 etc. properly first (dialogue included).
-    return '${pan ? 'format=channels=stereo,' : ''}lavfi=[${parts.join(',')}]';
+    final stereo = mono || balance.abs() >= 0.01; // balance needs plain left/right; 5.1 etc. is downmixed properly first
+    final pre = [if (mono) 'format=channels=mono', if (parts.isNotEmpty || mono) 'format=format=floatp${stereo ? ':channels=stereo' : ''}'];
+    if (pre.isEmpty) return '';
+    return [...pre, if (parts.isNotEmpty) 'lavfi=[${parts.join(',')}]'].join(',');
   }
 }
 

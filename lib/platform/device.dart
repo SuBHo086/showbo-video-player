@@ -148,7 +148,11 @@ class Device {
   static Future<bool> hasAccess([String kind = 'video']) async => await _ch.invokeMethod<bool>('hasAccess', {'kind': kind}) ?? false;
 
   /// Asks for both video and music access in one go; true when at least one was granted.
-  static Future<bool> requestAccess() async => await _ch.invokeMethod<bool>('requestAccess') ?? false;
+  /// Asks for one kind ('video' or 'audio'): 'granted', 'denied', or 'blocked' (refused twice; only the app's settings page can allow it now).
+  static Future<String> requestAccess(String kind) async => await _ch.invokeMethod<String>('requestAccess', {'kind': kind}) ?? 'denied';
+
+  /// Android's settings page for ShowBo, where blocked permissions can still be allowed.
+  static Future<void> openAppSettings() => _ch.invokeMethod('openAppSettings');
 
   static Future<List<SongItem>> songs() async {
     final list = await _ch.invokeListMethod<Map<Object?, Object?>>('songs') ?? const [];

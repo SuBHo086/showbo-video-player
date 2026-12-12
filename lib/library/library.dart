@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import '../platform/device.dart';
 import '../store/app_store.dart';
@@ -27,11 +27,24 @@ class Library extends ChangeNotifier {
     if (access! || musicAccess!) await scan();
   }
 
-  /// Asks once for videos and music together (Android shows one prompt per kind).
-  Future<void> requestAccess() async {
-    await Device.requestAccess();
+  /// Asks for one kind at a time: videos from the video library, music from the music tab.
+  /// If Android no longer shows its prompt (refused twice), opens ShowBo's settings page and checks again on return.
+  Future<void> requestAccess([String kind = 'video']) async {
+    if (await Device.requestAccess(kind) == 'blocked') {
+      _onReturn ??= AppLifecycleListener(
+        onResume: () async {
+          _onReturn?.dispose();
+          _onReturn = null;
+          if (await Device.hasAccess(kind)) await init();
+        },
+      );
+      await Device.openAppSettings();
+      return;
+    }
     await init();
   }
+
+  AppLifecycleListener? _onReturn;
 
   Future<void> scan() async {
     loading = true;

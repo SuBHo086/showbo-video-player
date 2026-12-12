@@ -381,3 +381,97 @@ Future<T?> showPanel<T>(BuildContext context, WidgetBuilder builder) {
     ),
   );
 }
+
+/// One line of text that scrolls sideways when it does not fit, instead of being cut off with "…".
+/// Pauses at the start of each pass and loops seamlessly. [hoverOnly]: scrolls only while the mouse is over it
+/// (for names in grids and lists, where hundreds moving at once would distract). Stays still, with "…", when
+/// animations are off in ShowBo or in the system's accessibility settings.
+class Marquee extends StatefulWidget {
+  const Marquee(this.text, {super.key, this.style, this.hoverOnly = false, this.textAlign = TextAlign.start});
+  final String text;
+  final TextStyle? style;
+  final bool hoverOnly;
+  final TextAlign textAlign;
+  @override
+  State<Marquee> createState() => _MarqueeState();
+}
+
+class _MarqueeState extends State<Marquee> with SingleTickerProviderStateMixin {
+  static const _gap = 48.0, _speed = 35.0; // px between copies; px per second
+  static const _pause = Duration(seconds: 2);
+  late final _c = AnimationController(vsync: this);
+  bool _hover = false;
+  double _run = 0; // distance of one pass: text width + gap
+
+  void _sync(bool moving, double run) {
+    if (!moving) {
+      if (_c.isAnimating || _c.value != 0) _c.reset();
+      return;
+    }
+    if (_c.isAnimating && run == _run) return;
+    _run = run;
+    _c.duration = _pause + Duration(milliseconds: (run / _speed * 1000).round());
+    _c.repeat();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style.merge(widget.style);
+    final still = Text(widget.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: widget.style, textAlign: widget.textAlign);
+    final allowed = ShowBoStyle.of(context).animate && !MediaQuery.disableAnimationsOf(context);
+    Widget body = LayoutBuilder(
+      builder: (context, c) {
+        final tp = TextPainter(
+          text: TextSpan(text: widget.text, style: style),
+          maxLines: 1,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout();
+        final moving = allowed && c.maxWidth.isFinite && tp.width > c.maxWidth && (!widget.hoverOnly || _hover);
+        final run = tp.width + _gap;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _sync(moving, run);
+        });
+        tp.dispose();
+        if (!moving) return still;
+        final text = Text(widget.text, maxLines: 1, softWrap: false, style: widget.style);
+        return ClipRect(
+          child: SizedBox(
+            width: c.maxWidth,
+            child: AnimatedBuilder(
+              animation: _c,
+              builder: (context, child) {
+                final d = _c.duration;
+                if (d == null) return child!; // first frame: the loop starts right after
+                final p = _pause.inMilliseconds / d.inMilliseconds, v = _c.value;
+                return Transform.translate(offset: Offset(v < p ? 0 : -(v - p) / (1 - p) * run, 0), child: child);
+              },
+              child: OverflowBox(
+                alignment: Alignment.centerLeft,
+                maxWidth: double.infinity,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    text,
+                    const SizedBox(width: _gap),
+                    text,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (widget.hoverOnly) {
+      body = MouseRegion(onEnter: (_) => setState(() => _hover = true), onExit: (_) => setState(() => _hover = false), child: body);
+    }
+    return Semantics(label: widget.text, excludeSemantics: true, child: body);
+  }
+}

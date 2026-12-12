@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
@@ -30,6 +31,7 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var opened: Map<String, Any?>? = null // a file another app asked us to open, until Flutter takes it
     private var pendingAccess: MethodChannel.Result? = null
+    private var pendingKind = "video"
     private var pendingDelete: MethodChannel.Result? = null
     private var deleteUris: List<Uri> = emptyList()
     private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -65,12 +67,26 @@ class MainActivity : FlutterActivity() {
                 }
                 "hasAccess" -> result.success(hasAccess(call.argument<String>("kind") ?: "video"))
                 "requestAccess" -> {
-                    val missing = listOf("video", "audio").filterNot { hasAccess(it) }.map(::permissionFor).distinct()
-                    if (missing.isEmpty()) result.success(true) else {
-                        pendingAccess?.success(false)
-                        pendingAccess = result
-                        requestPermissions(missing.toTypedArray(), REQUEST_ACCESS)
+                    // One permission per request (videos or music), each from its own screen.
+                    // Answers "granted", "denied", or "blocked": refused twice, so Android no longer shows its prompt.
+                    val kind = call.argument<String>("kind") ?: "video"
+                    val perm = permissionFor(kind)
+                    val prefs = getSharedPreferences("access", Context.MODE_PRIVATE)
+                    when {
+                        hasAccess(kind) -> result.success("granted")
+                        prefs.getBoolean(perm, false) && !shouldShowRequestPermissionRationale(perm) -> result.success("blocked")
+                        else -> {
+                            prefs.edit().putBoolean(perm, true).apply()
+                            pendingAccess?.success("denied")
+                            pendingAccess = result
+                            pendingKind = kind
+                            requestPermissions(arrayOf(perm), REQUEST_ACCESS)
+                        }
                     }
+                }
+                "openAppSettings" -> {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                    result.success(null)
                 }
                 "songs" -> io.execute {
                     val r = runCatching { querySongs() }
@@ -188,7 +204,12 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_ACCESS) {
-            pendingAccess?.success(hasAccess("video") || hasAccess("audio"))
+            val perm = permissionFor(pendingKind)
+            pendingAccess?.success(when {
+                hasAccess(pendingKind) -> "granted"
+                shouldShowRequestPermissionRationale(perm) -> "denied"
+                else -> "blocked"
+            })
             pendingAccess = null
         }
         if (requestCode == REQUEST_WRITE) {

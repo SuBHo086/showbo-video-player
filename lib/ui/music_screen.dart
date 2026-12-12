@@ -111,7 +111,7 @@ class _MusicTabState extends State<MusicTab> {
             final s = list[i];
             return ListTile(
               leading: Art(song: s, size: 48),
-              title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              title: Marquee(s.title, hoverOnly: true),
               subtitle: Text('${s.artist} · ${formatTime(s.duration)}', maxLines: 1, overflow: TextOverflow.ellipsis),
               selected: widget.music.song?.uri == s.uri,
               onTap: () => _play(list, i),
@@ -131,7 +131,11 @@ class _MusicTabState extends State<MusicTab> {
           ),
           const SizedBox(height: Tokens.pad),
           Center(
-            child: FilledButton.icon(onPressed: lib.requestAccess, icon: const Icon(Icons.library_music_rounded), label: const Text('Allow access to music')),
+            child: FilledButton.icon(
+              onPressed: () => lib.requestAccess('audio'),
+              icon: const Icon(Icons.library_music_rounded),
+              label: const Text('Allow access to music'),
+            ),
           ),
         ],
       );
@@ -268,12 +272,7 @@ class MiniPlayer extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        s.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
+                      Marquee(s.title, style: const TextStyle(fontWeight: FontWeight.w600)),
                       Text(
                         s.artist,
                         maxLines: 1,
@@ -328,7 +327,7 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
               for (final (k, s) in next.indexed)
                 ListTile(
                   leading: Art(song: s, size: 40),
-                  title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  title: Marquee(s.title, hoverOnly: true),
                   subtitle: Text(s.artist, maxLines: 1),
                   selected: k == 0,
                   onTap: () {
@@ -459,13 +458,7 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
                     padding: const EdgeInsets.fromLTRB(Tokens.pad * 2, Tokens.pad, Tokens.pad * 2, 0),
                     child: Column(
                       children: [
-                        Text(
-                          song.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
+                        Marquee(song.title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
                         const SizedBox(height: 2),
                         Text(
                           '${song.artist} · ${song.album}',
@@ -739,9 +732,7 @@ class _SongTableState extends State<SongTable> {
                               children: [
                                 Art(song: s, size: 36),
                                 const SizedBox(width: Tokens.pad),
-                                Expanded(
-                                  child: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-                                ),
+                                Expanded(child: Marquee(s.title, hoverOnly: true, style: style)),
                               ],
                             ),
                           ),

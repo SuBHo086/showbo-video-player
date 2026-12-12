@@ -115,4 +115,39 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 10));
   });
+
+  testWidgets('side sliders sit on the same sides as the swipes: brightness left, volume right', (tester) async {
+    tester.view.physicalSize = const Size(1600, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('showbo/device'),
+      (call) async => call.method == 'brightnessSupported' ? true : null,
+    );
+    final store = AppStore.memory(), engine = _Engine();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: Tokens.theme(Brightness.dark, store),
+        home: PlayerScreen(
+          engine: engine,
+          store: store,
+          library: Library(store),
+          items: const [VideoItem(id: 1, uri: 'file:///x.mp4', name: 'x.mp4', folder: '', duration: Duration.zero, size: 0, width: 0, height: 0)],
+          index: 0,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    double xOf(String label) {
+      final s = find.byWidgetPredicate((w) => w is Slider && w.semanticFormatterCallback?.call(0).startsWith(label) == true);
+      expect(s, findsOneWidget, reason: label);
+      return tester.getCenter(s).dx;
+    }
+
+    final width = tester.view.physicalSize.width;
+    expect(xOf('Brightness'), lessThan(width / 2));
+    expect(xOf('Volume'), greaterThan(width / 2));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+  });
 }
