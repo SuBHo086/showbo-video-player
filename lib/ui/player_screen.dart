@@ -50,7 +50,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   VideoItem get item => widget.items[_i];
 
   late int _i = widget.index;
-  bool _ui = true, _sheet = false, _locked = false, _wasPlaying = false, _endHandled = false;
+  bool _ui = true, _gone = false, _sheet = false, _locked = false, _wasPlaying = false, _endHandled = false;
   bool? _rotate; // the rotate button's choice for this video: true landscape, false portrait
   bool? _appliedLand = false; // sentinel: false≠null so the first apply always runs
   Timer? _hide, _hintTimer, _resumeTimer;
@@ -143,9 +143,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     });
     _syncStatus.value = null;
     final start = store.get(S.resume) ? store.positionOf(item.uri) : null;
-    await e.open(Uri.parse(item.uri), title: item.name, start: start);
+    // Picture, sound and speed first: changing them once the video plays stutters and crackles.
     await _applyTuning();
     await e.setRate(store.get(S.defaultSpeed));
+    await e.setFrameMode(false);
+    await e.open(Uri.parse(item.uri), title: item.name, start: start);
     if (!mounted) return;
     _applyOrientation();
     _poke();
@@ -240,7 +242,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _poke() {
-    setState(() => _ui = true);
+    setState(() {
+      _ui = true;
+      _gone = false;
+    });
     _armHide();
   }
 
@@ -316,12 +321,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
   // ---- frame by frame
   void _toggleFrames() {
     setState(() => _frames = !_frames);
+    e.setFrameMode(_frames);
     if (_frames && e.playing) e.playOrPause();
   }
 
+  bool _stepping = false;
+
+  /// One step at a time: a held key or fast taps wait for the frame instead of piling up seeks.
   Future<void> _step(bool forward) async {
-    await e.frameStep(forward: forward);
-    _poke();
+    if (_stepping) return;
+    _stepping = true;
+    try {
+      await e.frameStep(forward: forward);
+    } finally {
+      _stepping = false;
+    }
+    if (mounted) _poke();
   }
 
   /// Saves the picture on screen as a PNG wherever the user chooses.
@@ -394,6 +409,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final key = k.logicalKey;
     if (k is KeyDownEvent && (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK)) {
       e.playOrPause();
+    } else if (_frames && (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight)) {
+      _step(key == LogicalKeyboardKey.arrowRight); // frame mode: arrows step frames, not 10 s
     } else if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
       _skipBy(key == LogicalKeyboardKey.arrowRight);
     } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
@@ -790,40 +807,49 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 AnimatedOpacity(
                   opacity: _ui ? 1 : 0,
                   duration: st.fade,
-                  child: IgnorePointer(
-                    ignoring: !_ui,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // Soft shade so white controls stay readable on bright scenes. Not a touch target.
-                        const IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [Colors.black54, Colors.transparent, Colors.transparent, Colors.black54],
-                                stops: [0, 0.22, 0.7, 1],
-                              ),
+                  // Once faded out, the controls leave the tree: the progress bar and clock stop redrawing the screen.
+                  onEnd: () {
+                    if (!_ui && mounted) setState(() => _gone = true);
+                  },
+                  child: _gone && !_ui
+                      ? const SizedBox.expand()
+                      // One shared blur pass for all the frosted panels, not one per panel per video frame.
+                      : BackdropGroup(
+                          child: IgnorePointer(
+                            ignoring: !_ui,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                // Soft shade so white controls stay readable on bright scenes. Not a touch target.
+                                const IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: [Colors.black54, Colors.transparent, Colors.transparent, Colors.black54],
+                                        stops: [0, 0.22, 0.7, 1],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                SafeArea(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(Tokens.pad),
+                                    child: _locked
+                                        ? Align(
+                                            alignment: Alignment.centerRight,
+                                            child: Glass(
+                                              child: _Btn(icon: Icons.lock_rounded, label: 'Unlock controls', onTap: () => setState(() => _locked = false)),
+                                            ),
+                                          )
+                                        : _controls(topRow: topRow, bar: bar, middle: middle, top: top, beside: roomy),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                        SafeArea(
-                          child: Padding(
-                            padding: const EdgeInsets.all(Tokens.pad),
-                            child: _locked
-                                ? Align(
-                                    alignment: Alignment.centerRight,
-                                    child: Glass(
-                                      child: _Btn(icon: Icons.lock_rounded, label: 'Unlock controls', onTap: () => setState(() => _locked = false)),
-                                    ),
-                                  )
-                                : _controls(topRow: topRow, bar: bar, middle: middle, top: top, beside: roomy),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
               ],
             ),
@@ -1271,15 +1297,35 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
   final _link = LayerLink();
   final _pictures = <int, Uint8List?>{};
   int? _want, _shown;
-  bool _loading = false;
+  double? _hover; // desktop: where the mouse rests over the bar (ms); shows the preview without seeking
+  bool _loading = false, _slow = false; // slow: this file's pictures take long to read, so none are fetched
 
   void _scrubTo(double ms) {
     setState(() => _drag = ms);
     widget.onScrub();
+    _showPreview(ms);
+  }
+
+  void _showPreview(double ms) {
     if (widget.previewUri == null) return;
-    _want = ms ~/ 1000;
     if (!_portal.isShowing) _portal.show();
+    if (_slow) return; // the time still shows; pictures are skipped for this file
+    _want = ms ~/ 1000;
     _load();
+  }
+
+  void _hoverAt(double x, double width, double max) {
+    if (_drag != null || max <= 0) return;
+    final pad = _ArcPainter.pad;
+    final ms = ((x - pad) / (width - pad * 2)).clamp(0.0, 1.0) * max;
+    setState(() => _hover = ms);
+    widget.onScrub(); // keeps the controls up while pointing at the bar
+    _showPreview(ms);
+  }
+
+  void _hoverEnd() {
+    setState(() => _hover = null);
+    if (_drag == null) _portal.hide();
   }
 
   Future<void> _load() async {
@@ -1290,8 +1336,11 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
       return;
     }
     _loading = true;
+    final took = Stopwatch()..start();
     final pic = await Device.frameAt(uri, Duration(seconds: want));
     _loading = false;
+    // Reading pictures competes with playback for the disk; if this file is slow to read, stop asking.
+    if (took.elapsedMilliseconds > 1500) _slow = true;
     if (!mounted || uri != widget.previewUri) return;
     if (_pictures.length > 120) _pictures.remove(_pictures.keys.first);
     _pictures[want] = pic;
@@ -1305,6 +1354,7 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
     if (old.previewUri != widget.previewUri) {
       _pictures.clear();
       _shown = null;
+      _slow = false;
     }
   }
 
@@ -1317,7 +1367,7 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
   void _commit() {
     if (_drag != null) widget.engine.seek(Duration(milliseconds: _drag!.round()));
     setState(() => (_drag = null, _want = null));
-    _portal.hide();
+    if (_hover == null) _portal.hide();
   }
 
   /// The picture and time that float above the playhead while seeking.
@@ -1378,6 +1428,9 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
         final v = (_drag ?? pos.inMilliseconds.toDouble()).clamp(0.0, max > 0 ? max : 0.0);
         final frac = max > 0 ? v / max : 0.0;
         final now = Duration(milliseconds: v.round());
+        final pointed = _drag ?? _hover; // the preview follows the drag, or the mouse
+        final previewFrac = pointed != null && max > 0 ? (pointed / max).clamp(0.0, 1.0) : frac;
+        final previewAt = pointed != null ? Duration(milliseconds: pointed.round()) : now;
         final right = remaining ? '−${formatTime(widget.engine.duration - now)}' : formatTime(widget.engine.duration);
         final track = widget.curved
             ? LayoutBuilder(
@@ -1425,8 +1478,11 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
             LayoutBuilder(
               builder: (context, c) => OverlayPortal(
                 controller: _portal,
-                overlayChildBuilder: (_) => _preview(frac, c.maxWidth, now),
-                child: CompositedTransformTarget(link: _link, child: track),
+                overlayChildBuilder: (_) => _preview(previewFrac, c.maxWidth, previewAt),
+                child: CompositedTransformTarget(
+                  link: _link,
+                  child: MouseRegion(onHover: (h) => _hoverAt(h.localPosition.dx, c.maxWidth, max), onExit: (_) => _hoverEnd(), child: track),
+                ),
               ),
             ),
             Padding(

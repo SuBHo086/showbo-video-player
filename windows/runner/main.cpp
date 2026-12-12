@@ -5,6 +5,7 @@
 #include "device_channel.h"
 #include "flutter_window.h"
 #include "utils.h"
+#include "video_fast_path.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -42,6 +43,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  EnableVideoFastPath();  // copy-free hardware video; playback falls back to copying if this fails
 
   flutter::DartProject project(L"data");
 

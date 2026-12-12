@@ -32,6 +32,8 @@ class MediaKitEngine extends PlaybackEngine {
       s.videoParams.listen((p) {
         final w = p.dw ?? 0, h = p.dh ?? 0;
         if (w <= 0 || h <= 0) return;
+        _video = Size(w.toDouble(), h.toDouble());
+        _fitOutput();
         final turned = ((p.rotate ?? 0) ~/ 90).isOdd; // phone clips are often stored sideways with a rotate flag
         final land = turned ? h >= w : w >= h;
         if (land != _landscape) _set(() => _landscape = land);
@@ -62,6 +64,31 @@ class MediaKitEngine extends PlaybackEngine {
   late final _controller = VideoController(_player);
   final _position = ValueNotifier(Duration.zero);
   Timer? _errorTimer;
+  final _picture = <String, int>{};
+  String? _af;
+
+  // The picture is handed over at the size it is shown, never above the file's own size: a 4K film in a small window
+  // is drawn a few times smaller, every frame (measured: most of the interface's drawing time on 4K).
+  Size? _video, _shown;
+  BoxFit _fit = BoxFit.contain;
+  Timer? _sizeTimer;
+  void _fitOutput() {
+    if (defaultTargetPlatform != TargetPlatform.windows) return; // Android draws straight to its own surface (and has no setSize)
+    _sizeTimer?.cancel();
+    _sizeTimer = Timer(const Duration(milliseconds: 250), () {
+      final v = _video, box = _shown;
+      if (v == null || box == null || box.isEmpty) return;
+      final sx = box.width / v.width, sy = box.height / v.height;
+      final scale = math.min(1.0, _fit == BoxFit.contain || _fit == BoxFit.scaleDown ? math.min(sx, sy) : math.max(sx, sy));
+      int even(double x) => math.max(2, (x / 2).round() * 2);
+      if (scale >= 0.98) {
+        _controller.setSize(); // shown at (nearly) full size: the file's own size
+      } else {
+        _controller.setSize(width: even(v.width * scale), height: even(v.height * scale));
+      }
+    });
+  }
+
   late final List<StreamSubscription<Object?>> _subs;
 
   bool _playing = false, _buffering = false, _hasMedia = false, _completed = false, _muted = false;
@@ -129,10 +156,11 @@ class MediaKitEngine extends PlaybackEngine {
       _audioDelay = _subtitleDelay = Duration.zero;
     });
     _position.value = start ?? Duration.zero;
-    await _player.open(Media(uri.toString(), start: start));
+    // Set before the file starts: changing them once it plays makes the first seconds stutter.
     await _np.setProperty('audio-delay', '0');
     await _np.setProperty('sub-delay', '0');
     await setZoom(1, Offset.zero);
+    await _player.open(Media(uri.toString(), start: start));
   }
 
   @override
@@ -140,8 +168,15 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Future<void> setMuted(bool on) async {
-    await _np.setProperty('mute', on ? 'yes' : 'no');
+    await _np.setProperty('mute', on || _frameMode ? 'yes' : 'no');
     _set(() => _muted = on);
+  }
+
+  bool _frameMode = false;
+  @override
+  Future<void> setFrameMode(bool on) async {
+    _frameMode = on;
+    await _np.setProperty('mute', on || _muted ? 'yes' : 'no'); // a step plays a sliver of sound otherwise
   }
 
   @override
@@ -152,7 +187,20 @@ class MediaKitEngine extends PlaybackEngine {
   }
 
   @override
-  Future<void> frameStep({required bool forward}) => _np.command([forward ? 'frame-step' : 'frame-back-step']);
+  Future<void> frameStep({required bool forward}) async {
+    final before = _position.value, shown = Completer<void>();
+    void moved() {
+      if (_position.value != before && !shown.isCompleted) shown.complete();
+    }
+
+    _position.addListener(moved);
+    try {
+      await _np.command([forward ? 'frame-step' : 'frame-back-step']);
+      await shown.future.timeout(const Duration(milliseconds: 800), onTimeout: () {}); // e.g. already at the first frame
+    } finally {
+      _position.removeListener(moved);
+    }
+  }
 
   @override
   Future<Uint8List?> snapshot() => _player.screenshot(format: 'image/png');
@@ -205,7 +253,9 @@ class MediaKitEngine extends PlaybackEngine {
   Future<void> playOrPause() => _player.playOrPause();
 
   @override
-  Future<void> setRate(double rate) => _player.setRate(rate);
+  Future<void> setRate(double rate) async {
+    if (rate != _player.state.rate) await _player.setRate(rate);
+  }
 
   @override
   Future<void> seek(Duration to) {
@@ -237,14 +287,19 @@ class MediaKitEngine extends PlaybackEngine {
   @override
   Future<void> setPicture({required int brightness, required int contrast, required int saturation, required int gamma, required int hue}) async {
     for (final (k, v) in [('brightness', brightness), ('contrast', contrast), ('saturation', saturation), ('gamma', gamma), ('hue', hue)]) {
+      if (_picture[k] == v) continue; // unchanged: leave the player alone
       await _np.setProperty(k, '$v');
+      _picture[k] = v;
     }
   }
 
   @override
   Future<void> setSound(SoundSettings sound) async {
+    final chain = sound.toFilterChain();
+    if (chain == _af) return; // rebuilding the sound chain while playing makes a crackle
     try {
-      await _np.setProperty('af', sound.toFilterChain());
+      await _np.setProperty('af', chain);
+      _af = chain;
     } catch (e) {
       _set(() => _error = 'Sound effects are not available: $e'); // playback continues without them
     }
@@ -269,28 +324,37 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Widget buildView({required SubtitleLook look, required BoxFit fit}) => LayoutBuilder(
-    builder: (context, c) => Video(
-      controller: _controller,
-      controls: NoVideoControls,
-      fit: fit,
-      subtitleViewConfiguration: SubtitleViewConfiguration(
-        // Hidden whenever no subtitle is on: media_kit can keep the last line after the track is switched off.
-        visible: _subtitleId != null || _secondaryId != null,
-        style: TextStyle(
-          height: 1.4,
-          fontSize: 32.0 * look.scale,
-          color: look.color,
-          fontWeight: look.bold ? FontWeight.w700 : FontWeight.normal,
-          backgroundColor: Color.fromRGBO(0, 0, 0, look.background),
+    builder: (context, c) {
+      final shown = c.biggest * MediaQuery.devicePixelRatioOf(context);
+      if (shown != _shown || fit != _fit) {
+        _shown = shown;
+        _fit = fit;
+        _fitOutput();
+      }
+      return Video(
+        controller: _controller,
+        controls: NoVideoControls,
+        fit: fit,
+        subtitleViewConfiguration: SubtitleViewConfiguration(
+          // Hidden whenever no subtitle is on: media_kit can keep the last line after the track is switched off.
+          visible: _subtitleId != null || _secondaryId != null,
+          style: TextStyle(
+            height: 1.4,
+            fontSize: 32.0 * look.scale,
+            color: look.color,
+            fontWeight: look.bold ? FontWeight.w700 : FontWeight.normal,
+            backgroundColor: Color.fromRGBO(0, 0, 0, look.background),
+          ),
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + c.maxHeight * look.lift / 100),
         ),
-        padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + c.maxHeight * look.lift / 100),
-      ),
-    ),
+      );
+    },
   );
 
   @override
   void dispose() {
     _errorTimer?.cancel();
+    _sizeTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }

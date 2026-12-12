@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,7 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
 
 void main() {
   fullScreenTest();
+  hoverTest();
   for (final curved in [false, true]) {
     testWidgets('dragging the ${curved ? 'curved' : 'straight'} bar shows the time above it', (tester) async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -101,6 +103,8 @@ class _FullEngine extends _Engine {
   @override
   Future<void> setRate(double rate) async {}
   @override
+  Future<void> setFrameMode(bool on) async {}
+  @override
   Future<void> close() async {}
   @override
   Widget buildView({required SubtitleLook look, required BoxFit fit}) => const ColoredBox(color: Color(0xFF000000));
@@ -136,6 +140,49 @@ void fullScreenTest() {
     final rects = [for (var i = 0; i < shown.evaluate().length; i++) tester.getRect(shown.at(i))];
     expect(rects.where((r) => r.bottom <= bar.top + 1 && r.top >= 0), isNotEmpty);
     await g.up();
+    await tester.pump(const Duration(seconds: 10));
+  });
+}
+
+void hoverTest() {
+  testWidgets('pointing the mouse at the bar shows the preview there, without seeking', (tester) async {
+    tester.view.physicalSize = const Size(1600, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('showbo/device'), (call) async => null);
+    final store = AppStore.memory();
+    final engine = _FullEngine();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: Tokens.theme(Brightness.dark, store),
+        home: PlayerScreen(
+          engine: engine,
+          store: store,
+          library: Library(store),
+          items: const [VideoItem(id: 1, uri: 'file:///x.mp4', name: 'x.mp4', folder: '', duration: Duration.zero, size: 0, width: 0, height: 0)],
+          index: 0,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    final bar = tester.getRect(find.byType(PlayerTimeline));
+    final labelsBefore = find.textContaining(':').evaluate().length;
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(Offset(bar.left + bar.width * 0.75, bar.top + 20));
+    await tester.pump();
+    final shown = find.textContaining(':');
+    expect(shown.evaluate().length, labelsBefore + 1, reason: 'a time label appears for the pointed spot');
+    final above = [for (var i = 0; i < shown.evaluate().length; i++) tester.getRect(shown.at(i))].where((r) => r.bottom <= bar.top + 1 && r.top >= 0);
+    expect(above, isNotEmpty, reason: 'it sits above the bar, on screen');
+    final times = [for (final e in shown.evaluate()) (e.widget as Text).data ?? ''];
+    expect(times.any((t) => t.startsWith('7:')), isTrue, reason: 'three quarters into a 10-minute video, where the mouse is (got $times)');
+    expect(engine.sought, isNull, reason: 'pointing does not seek');
+    await mouse.moveTo(Offset(bar.left + 40, bar.top - 200));
+    await tester.pump();
+    expect(find.textContaining(':').evaluate().length, labelsBefore, reason: 'leaving the bar hides it');
+    await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 10));
   });
 }

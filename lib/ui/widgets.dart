@@ -18,7 +18,11 @@ class Glass extends StatelessWidget {
       decoration: ShapeDecoration(color: st.glass, shape: shape),
       child: Padding(padding: padding, child: child),
     );
-    if (st.blur) box = BackdropFilter(filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14), child: box);
+    if (st.blur) {
+      final blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
+      // Inside a BackdropGroup (the player) all panels share one read of the picture behind them.
+      box = BackdropGroup.of(context) == null ? BackdropFilter(filter: blur, child: box) : BackdropFilter.grouped(filter: blur, child: box);
+    }
     return ClipPath(
       clipper: ShapeBorderClipper(shape: shape),
       child: box,

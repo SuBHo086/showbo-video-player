@@ -148,8 +148,11 @@ abstract class PlaybackEngine extends ChangeNotifier {
   /// Resets to normal for each new file.
   Future<void> setZoom(double zoom, Offset pan);
 
-  /// Pauses and shows the next (or previous) single frame.
+  /// Pauses and shows the next (or previous) single frame. Completes when that frame is shown (or after a short wait).
   Future<void> frameStep({required bool forward});
+
+  /// Frame-by-frame mode: no sound while stepping (the mute setting the user sees is left alone).
+  Future<void> setFrameMode(bool on);
 
   /// The current frame as a PNG, without subtitles; null if there is no picture.
   Future<Uint8List?> snapshot();

@@ -716,6 +716,7 @@ class Device : public std::enable_shared_from_this<Device> {
     std::vector<Props> out(paths.size());
     std::atomic<size_t> next{0};
     auto work = [&] {
+      ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);  // low disk and processor priority
       CoInitializeEx(nullptr, COINIT_MULTITHREADED);
       for (size_t i; (i = next++) < paths.size() && !g_quit;) out[i] = ReadProps(paths[i]);
       CoUninitialize();
@@ -730,6 +731,8 @@ class Device : public std::enable_shared_from_this<Device> {
   // Otherwise files the app already knows (same size and date) keep their saved details; only new or changed
   // files are read. Videos come newest first, songs by title, like the phone's index.
   EncodableMap Library(bool quick, const std::map<std::wstring, Known>& known) {
+    // Background priority (disk too): a video playing from the same drive always comes first.
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     std::vector<fs::directory_entry> vids, songs;
     Walk(vids, songs);
     auto describe = [&](std::vector<fs::directory_entry>& files, bool video) {
@@ -833,6 +836,7 @@ class Device : public std::enable_shared_from_this<Device> {
       if (path.empty() && !StringArg(call, "uri").empty()) path = PathFromUri(StringArg(call, "uri"));  // from the saved library, before the scan
       const int w = m == "art" ? 512 : 320, h = m == "art" ? 512 : 180;
       io_->Run([self, r, path, w, h] {
+        ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);  // never slows a playing video
         auto png = path.empty() ? std::vector<uint8_t>() : Picture(path, w, h);
         self->Answer(r, png.empty() ? EncodableValue() : EncodableValue(std::move(png)));
       });
