@@ -128,7 +128,11 @@ class MainActivity : FlutterActivity() {
                     window.attributes = window.attributes.apply { screenBrightness = v.toFloat() }
                     result.success(null)
                 }
-                "getBrightness" -> result.success(window.attributes.screenBrightness.toDouble())
+                "getBrightness" -> {
+                    // The window's own setting, or, while it follows the phone, the phone's brightness (so the bar starts where the screen is).
+                    val own = window.attributes.screenBrightness.toDouble()
+                    result.success(if (own >= 0) own else try { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255.0 } catch (e: Exception) { -1.0 })
+                }
                 "getVolume" -> {
                     val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                     result.success(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble() / max)

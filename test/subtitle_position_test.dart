@@ -18,6 +18,7 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   int steps = 0, seeks = 0, overlapping = 0, running = 0;
   bool? frameMode;
   SubtitleLook? lastLook;
+  Size lastArea = Size.zero;
   @override
   Future<void> frameStep({required bool forward}) async {
     steps++;
@@ -69,9 +70,13 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   @override
   Future<void> close() async {}
   @override
-  Widget buildView({required SubtitleLook look, required BoxFit fit}) {
+  Widget buildView({required SubtitleLook look, required BoxFit fit}) => const ColoredBox(color: Color(0xFF000000));
+
+  @override
+  Widget buildSubtitles({required SubtitleLook look, required Size area}) {
     lastLook = look;
-    return const ColoredBox(color: Color(0xFF000000));
+    lastArea = area;
+    return const SizedBox(key: ValueKey('sub'), width: 300, height: 60);
   }
 
   @override
@@ -116,6 +121,12 @@ double _opacity(WidgetTester tester) => tester.widget<AnimatedOpacity>(find.byTy
 Future<void> _done(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox());
   await tester.pump(const Duration(seconds: 10));
+}
+
+/// How far the subtitle block sits above where its saved position puts it (the push from the controls), measured on screen.
+double _raise(WidgetTester tester, _Engine engine) {
+  final bottom = tester.getBottomLeft(find.byKey(const ValueKey('sub'))).dy;
+  return engine.lastArea.height - bottom - 8 - 24 - engine.lastArea.height * engine.lastLook!.lift / 100;
 }
 
 void main() {
@@ -191,13 +202,13 @@ void main() {
       engine.notifyListeners();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(engine.lastLook!.raise, greaterThan(20), reason: 'lifted while the controls are shown');
+      expect(_raise(tester, engine), greaterThan(20), reason: 'lifted while the controls are shown');
       await tester.pump(Duration(milliseconds: secs * 1000 - 900));
-      expect(engine.lastLook!.raise, greaterThan(20), reason: 'still lifted just before the time is up');
+      expect(_raise(tester, engine), greaterThan(20), reason: 'still lifted just before the time is up');
       await tester.pump(const Duration(milliseconds: 1500));
       await tester.pump(const Duration(milliseconds: 600));
       expect(_opacity(tester), 0, reason: 'controls hidden');
-      expect(engine.lastLook!.raise, 0, reason: 'subtitles back in place with them');
+      expect(_raise(tester, engine), closeTo(0, 0.5), reason: 'subtitles back in place with them');
       await _done(tester);
     });
   }
@@ -210,7 +221,7 @@ void main() {
     engine.notifyListeners();
     await tester.pump(const Duration(seconds: 30));
     expect(_opacity(tester), 1);
-    expect(engine.lastLook!.raise, greaterThan(20));
+    expect(_raise(tester, engine), greaterThan(20));
     await _done(tester);
   });
 
@@ -275,18 +286,18 @@ void main() {
       final (engine, _) = await _open(tester, size: size);
       await tester.pump(const Duration(seconds: 1));
       _clock += const Duration(seconds: 1);
-      final up = engine.lastLook!.raise;
+      final up = _raise(tester, engine);
       expect(up, greaterThan(20), reason: 'clear of the panel while it is shown');
       await _tap(tester, Offset(size.width / 2, size.height / 2 - 60));
       await tester.pump(const Duration(milliseconds: 220)); // the wait for a second tap
       await tester.pump(); // the glide starts on this frame
       await tester.pump(const Duration(milliseconds: 100));
-      final mid = engine.lastLook!.raise;
+      final mid = _raise(tester, engine);
       expect(mid, lessThan(up), reason: 'moving down');
       expect(mid, greaterThan(0), reason: 'smoothly, not in one jump');
       await tester.pump(const Duration(seconds: 1));
       _clock += const Duration(seconds: 1);
-      expect(engine.lastLook!.raise, 0, reason: 'back in place');
+      expect(_raise(tester, engine), closeTo(0, 0.5), reason: 'back in place');
       await _done(tester);
     });
   }
@@ -295,7 +306,7 @@ void main() {
     final (engine, _) = await _open(tester, store: AppStore.memory()..set(S.subtitleLift, 70));
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
-    expect(engine.lastLook!.raise, 0);
+    expect(_raise(tester, engine), closeTo(0, 0.5));
     await _done(tester);
   });
 
@@ -305,15 +316,46 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
     final start = store.get(S.subtitleLift);
-    // The subtitle strip sits just above the bottom edge: 720 - 24 - 4% of 720.
-    await tester.dragFrom(const Offset(800, 640), const Offset(0, -200));
+    await tester.dragFrom(tester.getCenter(find.byKey(const ValueKey('sub'))), const Offset(0, -200)); // hold the lines themselves
     await tester.pump(const Duration(milliseconds: 300));
     expect(store.get(S.subtitleLift), closeTo(start + 200 / 720 * 100, 3), reason: 'moved up by the distance dragged');
     expect(engine.lastLook!.lift, closeTo(store.get(S.subtitleLift), 0.01));
     final high = store.get(S.subtitleLift);
-    await tester.dragFrom(Offset(800, 720 - (24 + 720 * high / 100) + 10), const Offset(0, 100));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.dragFrom(tester.getCenter(find.byKey(const ValueKey('sub'))), const Offset(0, 100));
     await tester.pump(const Duration(milliseconds: 300));
     expect(store.get(S.subtitleLift), lessThan(high), reason: 'and back down');
+    await _done(tester);
+  });
+
+  testWidgets('grabbing the subtitles while the controls are up keeps the saved position, not the pushed-up one', (tester) async {
+    final (engine, store) = await _open(tester);
+    await tester.pump(const Duration(seconds: 1)); // controls are showing and the lines have risen
+    _clock += const Duration(seconds: 1);
+    final start = store.get(S.subtitleLift);
+    final risen = _raise(tester, engine);
+    expect(risen, greaterThan(720 * 0.02), reason: 'the lines are above the controls');
+    final y = 720 - (24 + 720 * start / 100 + risen) - 20; // on the lines, which sit above the controls
+    await tester.dragFrom(Offset(800, y), const Offset(0, -100));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      store.get(S.subtitleLift),
+      closeTo(start + (100 - 18) / 720 * 100, 1.5),
+      reason: 'the push from the controls is not saved (the first 18 px of the drag are touch slop)',
+    );
+    await _done(tester);
+  });
+
+  testWidgets('the side volume and brightness bars follow a swipe on the picture', (tester) async {
+    await _open(tester, store: AppStore.memory()..set(S.sideSliders, true));
+    await tester.pump(const Duration(seconds: 1)); // controls shown
+    final bars = find.byType(Slider);
+    expect(bars, findsWidgets);
+    final before = [for (final b in bars.evaluate()) (b.widget as Slider).value];
+    await tester.dragFrom(const Offset(1300, 400), const Offset(0, -150)); // right half: volume
+    await tester.pump(const Duration(milliseconds: 100));
+    final after = [for (final b in bars.evaluate()) (b.widget as Slider).value];
+    expect(after, isNot(before), reason: 'the bar moved with the swipe');
     await _done(tester);
   });
 

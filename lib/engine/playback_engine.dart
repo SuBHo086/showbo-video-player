@@ -15,13 +15,12 @@ class EngineTrack {
 /// How subtitles look; drawn by the app so every platform matches.
 @immutable
 class SubtitleLook {
-  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4, this.raise = 0});
+  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4});
   final double scale;
   final Color color;
   final double background; // 0–1 opacity of the box behind the text
   final bool bold;
   final double lift; // % of the picture height above the bottom edge
-  final double raise; // extra logical pixels up, so the lines clear the control panel while it is shown
 }
 
 /// Sound shaping for video and music. Built only from filters the bundled libmpv contains
@@ -171,6 +170,9 @@ abstract class PlaybackEngine extends ChangeNotifier {
   /// Adds a subtitle file's [text] (SRT, VTT, ASS…) as a track and turns it on.
   Future<void> addSubtitle(String text, {required String title});
 
-  /// The video surface, with subtitles drawn on it.
+  /// The video surface. Subtitles are not drawn on it: the player places them with [buildSubtitles], so it knows where they are.
   Widget buildView({required SubtitleLook look, required BoxFit fit});
+
+  /// The current subtitle lines as one block, sized for a picture of [area]. Empty when there is no line to show.
+  Widget buildSubtitles({required SubtitleLook look, required Size area});
 }

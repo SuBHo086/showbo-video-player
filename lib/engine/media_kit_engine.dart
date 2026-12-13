@@ -243,6 +243,8 @@ class MediaKitEngine extends PlaybackEngine {
       _duration = Duration.zero;
       _audioDelay = _subtitleDelay = Duration.zero;
     });
+    // mpv keeps the second subtitle line from the previous file; the menu said "None" while it still showed one.
+    await _np.setProperty('secondary-sid', 'no');
     _position.value = start ?? Duration.zero;
     if (_decodeMode != DecodeMode.auto) {
       // Developer choice: no sniffing and no switching later. Hardware here means copy-free from the first frame.
@@ -443,20 +445,42 @@ class MediaKitEngine extends PlaybackEngine {
         controls: NoVideoControls,
         fit: fit,
         subtitleViewConfiguration: SubtitleViewConfiguration(
-          // Hidden whenever no subtitle is on: media_kit can keep the last line after the track is switched off.
-          visible: _subtitleId != null || _secondaryId != null,
-          style: TextStyle(
-            height: 1.4,
-            fontSize: 32.0 * look.scale,
-            color: look.color,
-            fontWeight: look.bold ? FontWeight.w700 : FontWeight.normal,
-            backgroundColor: Color.fromRGBO(0, 0, 0, look.background),
-          ),
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + c.maxHeight * look.lift / 100 + look.raise),
+          // media_kit's own view never moves its lines after the first frame (its padding is read once), so the player draws them.
+          visible: false,
         ),
       );
     },
   );
+
+  @override
+  Widget buildSubtitles({required SubtitleLook look, required Size area}) {
+    // The same size rule as media_kit's view: text scales with the square root of the picture's area against 1920×1080.
+    final k = math.sqrt((area.width * area.height / (1920 * 1080)).clamp(0.0, 1.0));
+    return StreamBuilder<List<String>>(
+      stream: _player.stream.subtitle,
+      initialData: _player.state.subtitle,
+      builder: (_, snap) {
+        final text = [
+          for (final l in snap.data ?? const <String>[])
+            if (l.trim().isNotEmpty) l.trim(),
+        ].join('\n');
+        if (text.isEmpty) return const SizedBox.shrink();
+        return Text(
+          text,
+          textAlign: TextAlign.center,
+          textScaler: TextScaler.linear(k),
+          style: TextStyle(
+            height: 1.4,
+            fontSize: 32.0 * look.scale,
+            color: look.color,
+            decoration: TextDecoration.none,
+            fontWeight: look.bold ? FontWeight.w700 : FontWeight.normal,
+            backgroundColor: Color.fromRGBO(0, 0, 0, look.background),
+          ),
+        );
+      },
+    );
+  }
 
   @override
   void dispose() {

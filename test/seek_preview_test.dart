@@ -112,6 +112,8 @@ class _FullEngine extends _Engine {
   Future<void> close() async {}
   @override
   Widget buildView({required SubtitleLook look, required BoxFit fit}) => const ColoredBox(color: Color(0xFF000000));
+  @override
+  Widget buildSubtitles({required SubtitleLook look, required Size area}) => const SizedBox.shrink();
 }
 
 void fullScreenTest() {

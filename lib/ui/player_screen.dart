@@ -54,7 +54,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _ui = true, _gone = false, _sheet = false, _locked = false, _wasPlaying = false, _endHandled = false;
   bool? _rotate; // the rotate button's choice for this video: true landscape, false portrait
   bool? _appliedLand = false; // sentinel: false≠null so the first apply always runs
-  Timer? _hide, _hintTimer, _resumeTimer;
+  Timer? _hide, _hintTimer, _resumeTimer, _volumeWatch;
   (IconData, String, double?)? _hint; // icon, text, level 0–1
   Duration? _resumedAt;
   DateTime _lastSave = DateTime.now();
@@ -103,8 +103,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
     e.addListener(_onEngine);
     e.position.addListener(_onPosition);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    Device.volume().then((v) => _volume = v);
-    Device.brightness().then((v) => _brightness = v ?? 0.5);
+    Device.volume().then((v) {
+      if (mounted) setState(() => _volume = v);
+    });
+    Device.brightness().then((v) {
+      if (mounted) setState(() => _brightness = v ?? 0.5);
+    });
+    // The phone's volume buttons change the volume without telling us: the bar follows while the controls are up.
+    if (!Device.isDesktop) _volumeWatch = Timer.periodic(const Duration(milliseconds: 500), (_) => _followVolume());
     Device.brightnessSupported().then((ok) {
       if (mounted && !ok) setState(() => _canBrightness = false);
     });
@@ -119,6 +125,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _tapWait?.cancel();
     _hintTimer?.cancel();
     _resumeTimer?.cancel();
+    _volumeWatch?.cancel();
     // A newer player screen may already be playing: then the player and the screen settings are its, not ours.
     if (_owner == this) {
       _owner = null;
@@ -330,8 +337,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// Px the subtitles must rise to clear the panel (0 when they already sit above it).
   double _subRaise(double liftPct) => _ui ? math.max(0, _barRise + 8 - (_subBase + _picH * liftPct / 100)) : 0;
 
+  /// Starts from the saved position, not from where the controls push the lines, or the push would be saved as the position
+  /// and the lines would stay up after the controls hide. The controls go away so the lines show where they really are.
   void _subDragStart(double liftPct) {
-    _subDrag = (liftPct + (_picH > 0 ? _subRaise(liftPct) / _picH * 100 : 0)).clamp(0.0, 85.0);
+    setState(() {
+      _ui = false;
+      _subDrag = liftPct.clamp(0.0, 85.0);
+    });
   }
 
   void _subDragUpdate(double dy) {
@@ -609,6 +621,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ),
     ),
   );
+
+  void _followVolume() {
+    if (!_ui || _drag != null) return;
+    Device.volume().then((v) {
+      // The phone's volume moves in steps; ours is finer, so only a real change (a button press) moves the bar.
+      if (mounted && (v - _volume).abs() > 0.05) setState(() => _volume = v);
+    });
+  }
 
   void _setVolume(double v) {
     _volume = v.clamp(0.0, 1.0);
@@ -895,32 +915,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       key: _picKey,
                       fit: StackFit.expand,
                       children: [
-                        TweenAnimationBuilder<double>(
-                          tween: Tween(end: raise),
-                          duration: st.animate && _subDrag == null ? const Duration(milliseconds: 200) : Duration.zero,
-                          curve: Curves.easeOutCubic,
-                          builder: (_, up, _) => e.buildView(
-                            look: SubtitleLook(scale: look.scale, color: look.color, background: look.background, bold: look.bold, lift: look.lift, raise: up),
-                            fit: fit,
-                          ),
-                        ),
-                        // Hold the subtitles and slide up or down to place them. Only the strip around the lines takes the drag.
-                        if (subtitlesOn && gestures && _zoom <= 1.001 && _picH > 0)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: math.max(0, _subBase + _picH * liftPct / 100 + raise - 12),
-                            height: 32.0 * look.scale * 1.4 * 2.5,
-                            child: Center(
-                              child: FractionallySizedBox(
-                                widthFactor: 0.6,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.translucent,
-                                  onVerticalDragStart: (_) => _subDragStart(store.get(S.subtitleLift)),
-                                  onVerticalDragUpdate: (d) => _subDragUpdate(d.delta.dy),
-                                  onVerticalDragEnd: (_) => _subDragEnd(),
-                                  onVerticalDragCancel: _subDragEnd,
-                                  child: const SizedBox.expand(),
+                        e.buildView(look: look, fit: fit),
+                        // The subtitles are drawn here, so they can glide above the controls and be held and slid exactly where they are.
+                        if (subtitlesOn)
+                          Positioned.fill(
+                            child: LayoutBuilder(
+                              builder: (_, c) => Align(
+                                alignment: Alignment.bottomCenter,
+                                child: AnimatedPadding(
+                                  duration: st.animate && _subDrag == null ? const Duration(milliseconds: 200) : Duration.zero,
+                                  curve: Curves.easeOutCubic,
+                                  padding: EdgeInsets.fromLTRB(16, 0, 16, _subBase + c.maxHeight * liftPct / 100 + raise),
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onVerticalDragStart: gestures && _zoom <= 1.001 ? (_) => _subDragStart(store.get(S.subtitleLift)) : null,
+                                    onVerticalDragUpdate: gestures && _zoom <= 1.001 ? (d) => _subDragUpdate(d.delta.dy) : null,
+                                    onVerticalDragEnd: gestures && _zoom <= 1.001 ? (_) => _subDragEnd() : null,
+                                    onVerticalDragCancel: gestures && _zoom <= 1.001 ? _subDragEnd : null,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: e.buildSubtitles(look: look, area: Size(c.maxWidth, c.maxHeight)),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

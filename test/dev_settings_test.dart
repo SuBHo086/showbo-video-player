@@ -93,6 +93,8 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   @override
   Widget buildView({required SubtitleLook look, required BoxFit fit}) => const ColoredBox(color: Color(0xFF000000));
   @override
+  Widget buildSubtitles({required SubtitleLook look, required Size area}) => const SizedBox.shrink();
+  @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
