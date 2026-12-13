@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, compute;
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/gestures.dart' show PointerScrollEvent, PointerDeviceKind, kPrimaryButton, kTouchSlop;
 import 'package:flutter/material.dart' hide Thumb;
 import 'package:flutter/services.dart';
 
@@ -15,6 +15,7 @@ import '../store/app_store.dart';
 import 'format.dart';
 import 'equalizer_sheet.dart';
 import 'library_screen.dart' show deleteVideos, Thumb;
+import 'stats_overlay.dart';
 import 'tokens.dart';
 import 'widgets.dart';
 
@@ -59,6 +60,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
   DateTime _lastSave = DateTime.now();
   double _volume = 0.5, _brightness = 0.5;
   String? _lastSub; // the subtitle the one-tap button brings back
+  final _barKey = GlobalKey(), _picKey = GlobalKey();
+  double _barRise = 0, _picH = 0; // px from the picture's bottom edge up to the control panel (0 while hidden); picture height
+  double? _subDrag; // subtitle height in %, while the user holds the subtitles
+  Offset? _tapAt; // where a single finger or mouse button went down, to tell a tap from a drag
+  Duration _tapTime = Duration.zero;
+  Duration _lastTap = const Duration(days: -1); // when the last single tap ended
+  Offset _lastTapAt = Offset.zero;
+  bool _uiBeforeTap = true; // the controls as they were before the last single tap, to undo it if it was half a double-tap
+  Timer? _tapWait; // a single tap waits this long for a second one before it shows or hides the controls
+  static const _tapWindow = Duration(milliseconds: 200);
+  bool _holding = false; // the right side is held: playing fast
+  double _holdPrev = 1;
   bool _canBrightness = true, _fullscreen = false;
   final _keys = FocusNode(debugLabel: 'player keys');
 
@@ -103,6 +116,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     e.removeListener(_onEngine);
     e.position.removeListener(_onPosition);
     _hide?.cancel();
+    _tapWait?.cancel();
     _hintTimer?.cancel();
     _resumeTimer?.cancel();
     // A newer player screen may already be playing: then the player and the screen settings are its, not ours.
@@ -147,6 +161,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await _applyTuning();
     await e.setRate(store.get(S.defaultSpeed));
     await e.setFrameMode(false);
+    final dev = store.get(S.devMode); // the developer choices only count while developer settings are on
+    e.setDeveloperOptions(
+      decoding: dev ? store.get(S.devDecoding) : DecodeMode.auto,
+      readAheadMb: dev ? store.get(S.devReadAhead).round() : 32,
+      spareFrames: dev ? store.get(S.devSpareFrames) : 0,
+    );
     await e.open(Uri.parse(item.uri), title: item.name, start: start);
     if (!mounted) return;
     _applyOrientation();
@@ -237,7 +257,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final s = store.get(S.autoHide);
     if (s == 0) return; // "never"
     _hide = Timer(Duration(seconds: s), () {
-      if (mounted && e.playing && !_sheet && _drag == null) setState(() => _ui = false);
+      if (mounted && e.playing && !_sheet && _drag == null && _subDrag == null) setState(() => _ui = false);
     });
   }
 
@@ -289,7 +309,46 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _showHint(Icons.zoom_in_rounded, _zoom <= 1.001 ? 'Normal size' : '${_zoom.toStringAsFixed(1)}×');
   }
 
+  /// Where the control panel sits against the picture, so the subtitles can slide up above it.
+  void _measureBar() {
+    final bar = _barKey.currentContext?.findRenderObject(), pic = _picKey.currentContext?.findRenderObject();
+    var rise = 0.0, h = _picH;
+    if (pic is RenderBox && pic.attached) {
+      h = pic.size.height;
+      if (_ui && bar is RenderBox && bar.attached) rise = math.max(0, pic.localToGlobal(Offset(0, h)).dy - bar.localToGlobal(Offset.zero).dy);
+    }
+    if ((rise - _barRise).abs() > 1 || (h - _picH).abs() > 1) {
+      setState(() {
+        _barRise = rise;
+        _picH = h;
+      });
+    }
+  }
+
+  static const _subBase = 24.0; // px the subtitles always keep above the bottom edge (see the engine's padding)
+
+  /// Px the subtitles must rise to clear the panel (0 when they already sit above it).
+  double _subRaise(double liftPct) => _ui ? math.max(0, _barRise + 8 - (_subBase + _picH * liftPct / 100)) : 0;
+
+  void _subDragStart(double liftPct) {
+    _subDrag = (liftPct + (_picH > 0 ? _subRaise(liftPct) / _picH * 100 : 0)).clamp(0.0, 85.0);
+  }
+
+  void _subDragUpdate(double dy) {
+    if (_subDrag == null || _picH <= 0) return;
+    setState(() => _subDrag = (_subDrag! - dy / _picH * 100).clamp(0.0, 85.0));
+    _showHint(Icons.subtitles_rounded, 'Subtitles ${_subDrag!.round()}% up');
+  }
+
+  void _subDragEnd() {
+    final v = _subDrag;
+    setState(() => _subDrag = null);
+    if (v != null) store.set(S.subtitleLift, v.roundToDouble());
+  }
+
   void _fingerDown(PointerDownEvent d) {
+    _tapAt = _fingers.isEmpty && (d.kind != PointerDeviceKind.mouse || d.buttons == kPrimaryButton) ? d.localPosition : null;
+    _tapTime = d.timeStamp;
     _fingers[d.pointer] = d.localPosition;
     if (_fingers.length == 2 && store.get(S.gestures) && !_locked) {
       final p = _fingers.values.toList();
@@ -305,6 +364,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _fingerMove(PointerMoveEvent d) {
     if (!_fingers.containsKey(d.pointer)) return;
     _fingers[d.pointer] = d.localPosition;
+    if (_tapAt != null && (d.localPosition - _tapAt!).distance > kTouchSlop) _tapAt = null;
     if (!_pinch || _fingers.length != 2 || _pinchDist < 1) return;
     final p = _fingers.values.toList(), size = context.size!;
     final z = _pinchZoom * (p[0] - p[1]).distance / _pinchDist;
@@ -313,9 +373,52 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _showHint(Icons.zoom_in_rounded, _zoom <= 1.001 ? 'Normal size' : '${_zoom.toStringAsFixed(1)}×');
   }
 
+  void _toggleUi() {
+    if (!mounted) return;
+    _uiBeforeTap = _ui;
+    _ui ? setState(() => _ui = false) : _poke();
+  }
+
   void _fingerUp(PointerEvent d) {
+    final tap = d is PointerUpEvent && _tapAt != null && _fingers.length == 1 && !_pinch && d.timeStamp - _tapTime < const Duration(milliseconds: 300);
+    final at = _tapAt, now = d.timeStamp;
+    _tapAt = null;
     _fingers.remove(d.pointer);
     if (_fingers.isEmpty) _pinch = false;
+    if (!tap) return;
+    // With double-tap gestures on, a single tap waits a moment for a second tap (seek, play or pause, full screen).
+    // A double-tap leaves the controls as they were. Without those gestures every tap toggles at once.
+    if (!store.get(S.gestures) || _locked) return _toggleUi();
+    final second = now - _lastTap < const Duration(milliseconds: 300) && (at! - _lastTapAt).distance < 100;
+    if (second) {
+      _lastTap = const Duration(days: -1);
+      if (_tapWait?.isActive ?? false) {
+        _tapWait!.cancel();
+      } else if (_ui != _uiBeforeTap) {
+        _uiBeforeTap ? _poke() : setState(() => _ui = false); // the wait had just run out: undo it
+      }
+      return;
+    }
+    _lastTap = now;
+    _lastTapAt = at!;
+    _tapWait?.cancel();
+    _tapWait = Timer(_tapWindow, _toggleUi);
+  }
+
+  /// Hold the right side to play fast, like YouTube; let go and the speed goes back.
+  void _holdStart(LongPressStartDetails d) {
+    if (d.localPosition.dx < context.size!.width / 2 || !e.playing || _zoom > 1.001 || _holding) return;
+    _tapWait?.cancel();
+    _holdPrev = e.rate;
+    HapticFeedback.mediumImpact();
+    setState(() => _holding = true);
+    e.setRate(store.get(S.holdSpeed));
+  }
+
+  void _holdEnd() {
+    if (!_holding) return;
+    e.setRate(_holdPrev);
+    if (mounted) setState(() => _holding = false);
   }
 
   // ---- frame by frame
@@ -583,13 +686,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final gestures = store.get(S.gestures) && !_locked;
     final roomy = MediaQuery.sizeOf(context).width >= Tokens.roomyBar; // room for title left and tools right of the transport
     final top = store.get(S.controlsPosition) == ControlsPosition.top;
+    final liftPct = _subDrag ?? store.get(S.subtitleLift);
+    final subtitlesOn = e.subtitleId != null || e.secondarySubtitleId != null;
     final look = SubtitleLook(
       scale: store.get(S.subtitleScale),
       color: Color(store.get(S.subtitleColor)),
       background: store.get(S.subtitleBg),
       bold: store.get(S.subtitleBold),
-      lift: store.get(S.subtitleLift),
+      lift: liftPct,
     );
+    // While the controls are shown the subtitles slide up above them, and glide back when they go.
+    final raise = _subRaise(liftPct);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _measureBar();
+    });
     final fit = switch (store.get(S.fit)) {
       VideoFit.fit => BoxFit.contain,
       VideoFit.fill => BoxFit.cover,
@@ -710,16 +820,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
             )
           : null,
     );
-    final bar = _StageBar(
-      engine: e,
-      store: store,
-      transport: transportOf(),
-      onUse: _poke,
-      title: item.name,
-      narrow: !roomy,
-      tools: tools,
-      atTop: top,
-      previewUri: item.uri,
+    final bar = KeyedSubtree(
+      key: _barKey,
+      child: _StageBar(
+        engine: e,
+        store: store,
+        transport: transportOf(),
+        onUse: _poke,
+        title: item.name,
+        narrow: !roomy,
+        tools: tools,
+        atTop: top,
+        previewUri: item.uri,
+      ),
     );
     // The Centre layout puts the play controls in the middle of the picture, between the side sliders.
     final middle = centre ? Center(child: transportOf(large: true)) : const SizedBox();
@@ -755,7 +868,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   onPointerCancel: _fingerUp,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => _ui ? setState(() => _ui = false) : _poke(),
+                    onLongPressStart: gestures ? _holdStart : null,
+                    onLongPressEnd: gestures ? (_) => _holdEnd() : null,
+                    onLongPressCancel: gestures ? _holdEnd : null,
                     onDoubleTapDown: gestures ? (d) => _tapX = d.localPosition.dx : null,
                     onDoubleTap: gestures
                         ? () {
@@ -777,16 +892,81 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     onVerticalDragUpdate: gestures ? _dragUpdate : null,
                     onVerticalDragEnd: gestures ? _dragEnd : null,
                     child: Stack(
+                      key: _picKey,
                       fit: StackFit.expand,
                       children: [
-                        e.buildView(look: look, fit: fit),
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(end: raise),
+                          duration: st.animate && _subDrag == null ? const Duration(milliseconds: 200) : Duration.zero,
+                          curve: Curves.easeOutCubic,
+                          builder: (_, up, _) => e.buildView(
+                            look: SubtitleLook(scale: look.scale, color: look.color, background: look.background, bold: look.bold, lift: look.lift, raise: up),
+                            fit: fit,
+                          ),
+                        ),
+                        // Hold the subtitles and slide up or down to place them. Only the strip around the lines takes the drag.
+                        if (subtitlesOn && gestures && _zoom <= 1.001 && _picH > 0)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: math.max(0, _subBase + _picH * liftPct / 100 + raise - 12),
+                            height: 32.0 * look.scale * 1.4 * 2.5,
+                            child: Center(
+                              child: FractionallySizedBox(
+                                widthFactor: 0.6,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onVerticalDragStart: (_) => _subDragStart(store.get(S.subtitleLift)),
+                                  onVerticalDragUpdate: (d) => _subDragUpdate(d.delta.dy),
+                                  onVerticalDragEnd: (_) => _subDragEnd(),
+                                  onVerticalDragCancel: _subDragEnd,
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
+                            ),
+                          ),
                         if (e.buffering) const Center(child: CircularProgressIndicator()),
+                        if (_holding)
+                          IgnorePointer(
+                            child: SafeArea(
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(top: Tokens.pad * 2),
+                                  child: Glass(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: Tokens.pad, vertical: Tokens.gap / 2),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.fast_forward_rounded, size: 20),
+                                          const SizedBox(width: Tokens.gap),
+                                          Text('${store.get(S.holdSpeed)}×'.replaceAll('.0×', '×')),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         if (_skip != null) _SkipFx(event: _skip!, style: store.get(S.skipAnimation)),
                         if (_hint != null) Center(child: _HintPill(hint: _hint!)),
                       ],
                     ),
                   ),
                 ),
+                // Beside the tap and swipe area, like the controls, so its copy button answers at once.
+                if (store.get(S.devMode) && store.get(S.devStats))
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: Tokens.pad, top: Tokens.pad * 5),
+                        child: StatsOverlay(engine: e, title: item.name),
+                      ),
+                    ),
+                  ),
                 if (e.error != null) _ErrorBanner(message: e.error!, onClose: e.dismissError),
                 if (_zoom > 1.001)
                   SafeArea(
@@ -806,7 +986,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
                 AnimatedOpacity(
                   opacity: _ui ? 1 : 0,
-                  duration: st.fade,
+                  duration: st.animate ? Duration(milliseconds: _ui ? 120 : 200) : Duration.zero, // quick in, a little slower out
                   // Once faded out, the controls leave the tree: the progress bar and clock stop redrawing the screen.
                   onEnd: () {
                     if (!_ui && mounted) setState(() => _gone = true);

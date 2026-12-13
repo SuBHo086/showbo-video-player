@@ -16,6 +16,7 @@ import 'music_screen.dart';
 import 'settings_screen.dart' show SettingsList, DesktopLayoutOptions;
 import 'player_screen.dart';
 import 'settings_screen.dart';
+import 'search_screen.dart';
 import 'tokens.dart';
 import 'widgets.dart';
 
@@ -39,7 +40,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget get _settingsBack => IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded), onPressed: () => _go(_beforeSettings));
-  bool _searching = false;
   String _query = '';
   (String, List<VideoItem> Function(), VideoGroup?)? _open; // large screens: a folder or group shown beside the sidebar
   final _search = TextEditingController();
@@ -179,7 +179,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     if (_tab == 5) _tab = 0; // Home is a large-screen page
     final t = Theme.of(context);
-    final showSearch = (_tab < 2 && lib.access == true) || (_tab == 2 && lib.musicAccess == true);
     return PopScope(
       // With music playing, Back on the home screen hides the app instead of closing it, so the music goes on.
       // In Settings, Back returns to the page you came from.
@@ -191,15 +190,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       child: Scaffold(
         extendBody: true,
         appBar: AppBar(
-          leading: _tab == 4 && !_searching ? _settingsBack : null,
+          leading: _tab == 4 ? _settingsBack : null,
           titleSpacing: _tab == 4 ? 0 : Tokens.pad * 1.5,
-          title: _searching
-              ? TextField(
-                  autofocus: true,
-                  decoration: const InputDecoration(hintText: 'Search videos', border: InputBorder.none),
-                  onChanged: (q) => setState(() => _query = q.trim().toLowerCase()),
-                )
-              : _tab == 4
+          title: _tab == 4
               ? const Text('Settings')
               : Row(
                   children: [
@@ -209,12 +202,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ],
                 ),
           actions: [
-            if (showSearch)
-              IconButton(
-                tooltip: _searching ? 'Close search' : 'Search',
-                icon: Icon(_searching ? Icons.close_rounded : Icons.search_rounded),
-                onPressed: () => setState(() => (_searching = !_searching, _query = '')),
-              ),
+            if (_tab != 4) IconButton(tooltip: 'Search everything', icon: const Icon(Icons.search_rounded), onPressed: _openSearch),
             if (_tab == 3 && lib.access == true) IconButton(tooltip: 'Auto groups', icon: const Icon(Icons.auto_awesome_rounded), onPressed: _autoGroups),
             if (_tab < 2 || _tab == 3) IconButton(tooltip: 'Open a file', icon: const Icon(Icons.folder_open_rounded), onPressed: _openFile),
             if (_tab == 2) IconButton(tooltip: 'Open a song file', icon: const Icon(Icons.folder_open_rounded), onPressed: _openSong),
@@ -229,7 +217,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               index: _tab,
               onTap: (i) => setState(() {
                 _select(i);
-                (_searching = false, _query = '');
+                _query = '';
               }),
             ),
           ],
@@ -250,7 +238,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         body: ListenableBuilder(
           listenable: Listenable.merge([store, lib, widget.music]),
           builder: (context, _) {
-            if (_tab == 4) return SettingsList(store: store, bottomPadding: Tokens.navHeight + Tokens.pad * 3);
+            if (_tab == 4) return SettingsList(store: store, engine: widget.engine, bottomPadding: Tokens.navHeight + Tokens.pad * 3);
             if (_tab == 2) {
               return RefreshIndicator(
                 onRefresh: lib.scan,
@@ -374,6 +362,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
     'groups': (3, Icons.bookmarks_rounded, 'Groups'),
   };
 
+  /// One search over videos, music, folders and groups.
+  void _openSearch() => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => SearchScreen(
+        library: lib,
+        store: store,
+        onPlayVideo: (items, i) => play(context, items, i),
+        onPlaySong: (songs, i) {
+          widget.music.play(songs, i);
+          openNowPlaying(context, widget.music);
+        },
+        onOpenFolder: (n) => _push(n, () => lib.byFolder[n] ?? const []),
+        onOpenGroup: (g) => _push(g.name, () => [for (final u in g.uris) ?lib.byUri(u)], group: g),
+      ),
+    ),
+  );
+
   void _go(int tab) => setState(() {
     _select(tab);
     _open = null;
@@ -425,6 +430,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
               ),
             ),
+          if (_tab != 4) IconButton(tooltip: 'Search everything', icon: const Icon(Icons.manage_search_rounded), onPressed: _openSearch),
           if (_tab == 3 && _open == null) ...[
             const SizedBox(width: Tokens.pad),
             if (lib.access == true) OutlinedButton.icon(onPressed: _autoGroups, icon: const Icon(Icons.auto_awesome_rounded), label: const Text('Auto groups')),
@@ -449,7 +455,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final body = ListenableBuilder(
       listenable: Listenable.merge([store, lib, widget.music]),
       builder: (context, _) {
-        if (_tab == 4) return SettingsList(store: store, bottomPadding: Tokens.pad * 2);
+        if (_tab == 4) return SettingsList(store: store, engine: widget.engine, bottomPadding: Tokens.pad * 2);
         if (_tab == 2) return MusicTab(library: lib, music: widget.music, query: _query);
         return switch (lib.access) {
           null => const Center(child: CircularProgressIndicator()),

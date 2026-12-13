@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../engine/playback_engine.dart' show DecodeMode;
 import '../platform/device.dart';
 
 enum VideoOrientation { auto, landscape, portrait, phone }
@@ -111,7 +112,16 @@ abstract final class S {
   static const history = BoolSetting('history', true);
   static const autoplayNext = BoolSetting('autoplayNext', true);
   static const skipSeconds = IntSetting('skipSeconds', 10, 5, 60);
+  // Developer settings: hidden until the version number in About is tapped 7 times.
+  static const devMode = BoolSetting('devMode', false);
+  static const devStats = BoolSetting('devStats', false);
+  static const devDecoding = EnumSetting('devDecoding', DecodeMode.auto, DecodeMode.values);
+  static const devReadAhead = NumSetting('devReadAhead', 32, 8, 256); // MB of the file read ahead
+  static const devSpareFrames = IntSetting('devSpareFrames', 0, 0, 8); // 0 = the engine's own number
+  static const devVerboseLog = BoolSetting('devVerboseLog', false); // read when the app starts
+
   static const defaultSpeed = NumSetting('defaultSpeed', 1, 0.5, 2);
+  static const holdSpeed = NumSetting('holdSpeed', 2, 1.25, 4); // playing speed while the right side of the screen is held
   static const askDeleteWhenDone = BoolSetting('askDeleteWhenDone', false);
 
   // Screen
@@ -123,7 +133,7 @@ abstract final class S {
   static const subtitleColor = IntSetting('subtitleColor', 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF);
   static const subtitleBg = NumSetting('subtitleBg', 0.55, 0, 1);
   static const subtitleBold = BoolSetting('subtitleBold', false);
-  static const subtitleLift = NumSetting('subtitleLift', 4, 0, 30); // % of screen height
+  static const subtitleLift = NumSetting('subtitleLift', 4, 0, 85); // % of screen height; the player's drag changes it too
 
   // Sound (shared by video and music). Only filters the bundled engine actually contains are used.
   static const eqOn = BoolSetting('eqOn', true);
@@ -181,6 +191,13 @@ abstract final class S {
     autoplayNext,
     skipSeconds,
     defaultSpeed,
+    holdSpeed,
+    devMode,
+    devStats,
+    devDecoding,
+    devReadAhead,
+    devSpareFrames,
+    devVerboseLog,
     askDeleteWhenDone,
     orientation,
     gestures,
@@ -287,6 +304,44 @@ class AppStore extends ChangeNotifier {
   void set<T extends Object>(Setting<T> s, T v) {
     final ok = s.decode(s.encode(v));
     if (ok != null) update(() => _values[s.key] = ok);
+  }
+
+  /// Every setting and the saved equalizer presets as text, to keep or move to another device. No videos, history or groups.
+  String exportSettings() => const JsonEncoder.withIndent('  ').convert({
+    'showbo': 'settings',
+    'version': _version,
+    'settings': {for (final s in S.all) s.key: s.encode(get(s))},
+    'eqPresets': eqPresets,
+  });
+
+  /// Reads text made by [exportSettings]. Anything that is not a valid value is skipped. Returns how many settings were applied,
+  /// or null if the text is not a ShowBo settings backup.
+  int? importSettings(String text) {
+    final Object? j;
+    try {
+      j = jsonDecode(text);
+    } catch (_) {
+      return null;
+    }
+    if (j is! Map || j['showbo'] != 'settings' || j['settings'] is! Map) return null;
+    final st = j['settings'] as Map, presets = j['eqPresets'];
+    var n = 0;
+    update(() {
+      for (final s in S.all) {
+        final v = s.decode(st[s.key]);
+        if (v != null) {
+          _values[s.key] = v;
+          n++;
+        }
+      }
+      if (presets is Map) {
+        for (final e in presets.entries) {
+          final v = S.eq.decode(e.value);
+          if (e.key is String && v != null) eqPresets[e.key as String] = v;
+        }
+      }
+    });
+    return n;
   }
 
   void reset(List<Setting<Object>> settings) => update(() {

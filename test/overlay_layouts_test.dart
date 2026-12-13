@@ -46,6 +46,10 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   @override
   String? get subtitleId => null;
   @override
+  String? get secondarySubtitleId => null;
+  @override
+  void setDeveloperOptions({DecodeMode decoding = DecodeMode.auto, int readAheadMb = 32, int spareFrames = 0}) {}
+  @override
   List<EngineTrack> get audioTracks => const [];
   @override
   List<EngineTrack> get subtitleTracks => const [];

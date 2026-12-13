@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -12,9 +13,14 @@ import 'playback_engine.dart';
 /// libmpv through media_kit.
 /// shortcut: media_kit for the Phase 2 spike; Phase 0 plans an in-house libmpv FFI adapter behind this same interface if media_kit's maintenance becomes a problem.
 class MediaKitEngine extends PlaybackEngine {
-  MediaKitEngine() {
+  /// [verboseLog] also keeps the engine's informational messages (decoder choices and so on); off, only warnings and errors.
+  MediaKitEngine({bool verboseLog = false}) : _player = Player(configuration: PlayerConfiguration(logLevel: verboseLog ? MPVLogLevel.info : MPVLogLevel.warn)) {
     final s = _player.stream;
     _subs = [
+      s.log.listen((l) {
+        _log.add('${l.level} ${l.prefix}: ${l.text.trimRight()}');
+        if (_log.length > 500) _log.removeFirst();
+      }),
       s.playing.listen((v) => _set(() => _playing = v)),
       s.buffering.listen((v) => _set(() => _buffering = v)),
       s.duration.listen((v) => _set(() => _duration = v)),
@@ -65,7 +71,8 @@ class MediaKitEngine extends PlaybackEngine {
     ];
   }
 
-  final _player = Player();
+  final Player _player;
+  final _log = Queue<String>();
   late final _controller = VideoController(_player);
   final _position = ValueNotifier(Duration.zero);
   Timer? _errorTimer;
@@ -79,6 +86,60 @@ class MediaKitEngine extends PlaybackEngine {
   Timer? _sizeTimer;
   static final _windows = defaultTargetPlatform == TargetPlatform.windows;
   bool _decodingPicked = false;
+  DecodeMode _decodeMode = DecodeMode.auto;
+  int _readAheadMb = 32, _spareFrames = 0;
+  String? _spareDefault; // the engine's own number of spare frames, read before the first change
+
+  @override
+  void setDeveloperOptions({DecodeMode decoding = DecodeMode.auto, int readAheadMb = 32, int spareFrames = 0}) {
+    _decodeMode = decoding;
+    _readAheadMb = readAheadMb;
+    _spareFrames = spareFrames;
+  }
+
+  @override
+  List<String> get logLines => List.unmodifiable(_log);
+
+  static const _statNames = [
+    'video-codec',
+    'video-params/pixelformat',
+    'video-params/w',
+    'video-params/h',
+    'estimated-vf-fps',
+    'container-fps',
+    'video-bitrate',
+    'audio-bitrate',
+    'audio-codec-name',
+    'audio-params/samplerate',
+    'audio-params/hr-channels',
+    'hwdec-current',
+    'hwdec',
+    'decoder-frame-drop-count',
+    'frame-drop-count',
+    'vo-delayed-frame-count',
+    'demuxer-cache-duration',
+    'avsync',
+    'current-vo',
+    'current-ao',
+    'file-format',
+    'video-params/colormatrix',
+    'video-params/primaries',
+    'video-params/gamma',
+    'mpv-version',
+    'ffmpeg-version',
+  ];
+
+  @override
+  Future<Map<String, String>> stats() async {
+    final out = <String, String>{};
+    for (final n in _statNames) {
+      try {
+        final v = await _np.getProperty(n);
+        if (v.isNotEmpty) out[n] = v;
+      } catch (_) {} // a property this build does not have
+    }
+    return out;
+  }
 
   /// Windows: opening a file straight into copy-free decoding (the runner's fast path) stalls the picture
   /// hand-over on 10-bit frames (HEVC Main10 from phones, most anime encodes) and freezes the window. Switching
@@ -183,14 +244,25 @@ class MediaKitEngine extends PlaybackEngine {
       _audioDelay = _subtitleDelay = Duration.zero;
     });
     _position.value = start ?? Duration.zero;
-    if (_windows) {
+    if (_decodeMode != DecodeMode.auto) {
+      // Developer choice: no sniffing and no switching later. Hardware here means copy-free from the first frame.
+      _switchAfter = null;
+      _decodingPicked = true;
+      await _np.setProperty('hwdec', _decodeMode == DecodeMode.software ? 'no' : 'auto');
+    } else if (_windows) {
       _switchAfter = null;
       // H.264 and other always-8-bit codecs open copy-free straight away: the copy period keeps 110–230 MB it never
       // gives back (measured). Anything that can be 10-bit, or that cannot be read, takes the copy period.
       final fast = uri.isScheme('file') && await sniffFile(uri.toFilePath()) == FastPath.safe;
       _decodingPicked = fast;
       await _np.setProperty('hwdec', fast ? 'auto' : 'auto-copy');
+    } else {
+      await _np.setProperty('hwdec', 'auto'); // back from a developer choice
     }
+    await _np.setProperty('demuxer-max-bytes', '${_readAheadMb * 1024 * 1024}');
+    _spareDefault ??= await _np.getProperty('hwdec-extra-frames');
+    final spare = _spareFrames == 0 ? _spareDefault : '$_spareFrames';
+    if (spare != null && spare.isNotEmpty) await _np.setProperty('hwdec-extra-frames', spare);
     // Set before the file starts: changing them once it plays makes the first seconds stutter.
     await _np.setProperty('audio-delay', '0');
     await _np.setProperty('sub-delay', '0');
@@ -380,7 +452,7 @@ class MediaKitEngine extends PlaybackEngine {
             fontWeight: look.bold ? FontWeight.w700 : FontWeight.normal,
             backgroundColor: Color.fromRGBO(0, 0, 0, look.background),
           ),
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + c.maxHeight * look.lift / 100),
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + c.maxHeight * look.lift / 100 + look.raise),
         ),
       );
     },

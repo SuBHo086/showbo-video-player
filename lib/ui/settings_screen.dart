@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../engine/playback_engine.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
 import 'choice_previews.dart';
@@ -11,9 +13,42 @@ import 'widgets.dart';
 
 /// Every option, the same on every platform. Changes apply immediately and are saved on the device.
 class SettingsList extends StatelessWidget {
-  const SettingsList({super.key, required this.store, this.bottomPadding = 0});
+  const SettingsList({super.key, required this.store, this.engine, this.bottomPadding = 0});
   final AppStore store;
+  final PlaybackEngine? engine; // for the developer tools that read the engine
   final double bottomPadding;
+
+  void _showLog(BuildContext context) => showPanel<void>(context, (_) {
+    final lines = engine!.logLines;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader('Engine log', icon: Icons.receipt_long_outlined),
+        Expanded(
+          child: lines.isEmpty
+              ? ListView(
+                  children: const [Note('Nothing yet. Play a video, then look again. Warnings and errors always appear; turn on the detailed log for more.')],
+                )
+              : ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: Tokens.pad),
+                  children: [for (final l in lines) SelectableText(l, style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, height: 1.4))],
+                ),
+        ),
+        if (lines.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(Tokens.pad),
+            child: FilledButton.tonalIcon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: lines.join('\n')));
+                _say(context, 'Log copied');
+              },
+              icon: const Icon(Icons.copy_rounded),
+              label: const Text('Copy the log'),
+            ),
+          ),
+      ],
+    );
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -192,6 +227,12 @@ class SettingsList extends StatelessWidget {
             options: const [(0.75, '0.75×'), (1.0, '1×'), (1.25, '1.25×'), (1.5, '1.5×'), (2.0, '2×')],
             onChanged: (v) => store.set(S.defaultSpeed, v),
           ),
+          ChoiceRow<double>(
+            label: 'Speed while holding',
+            value: store.get(S.holdSpeed),
+            options: const [(1.5, '1.5×'), (2.0, '2×'), (3.0, '3×'), (4.0, '4×')],
+            onChanged: (v) => store.set(S.holdSpeed, v),
+          ),
           toggle(S.askDeleteWhenDone, 'Offer to delete a video when it ends', 'Asks every time; nothing is deleted without your OK'),
 
           if (Device.isDesktop) ...[
@@ -199,7 +240,7 @@ class SettingsList extends StatelessWidget {
             toggle(
               S.gestures,
               'Mouse gestures',
-              'Double-click for full screen. Drag sideways to seek, up or down for volume (and brightness on the left, where the screen allows)',
+              'Double-click for full screen. Hold the right half for fast playback. Drag sideways to seek, up or down for volume (and brightness on the left, where the screen allows)',
             ),
             const ListTile(
               title: Text('Keyboard'),
@@ -219,7 +260,7 @@ class SettingsList extends StatelessWidget {
             toggle(
               S.gestures,
               'Gestures',
-              'Double-tap the sides to skip, the middle to pause. Swipe sideways to seek, up or down on the left for brightness and on the right for volume',
+              'Double-tap the sides to skip, the middle to pause. Hold the right side for fast playback. Swipe sideways to seek, up or down on the left for brightness and on the right for volume',
             ),
           ],
 
@@ -291,8 +332,8 @@ class SettingsList extends StatelessWidget {
             label: 'Height from bottom',
             value: store.get(S.subtitleLift),
             min: 0,
-            max: 30,
-            divisions: 30,
+            max: 85,
+            divisions: 85,
             fallback: 4,
             format: (v) => '${v.round()}%',
             onChanged: (v) => store.set(S.subtitleLift, v),
@@ -330,7 +371,10 @@ class SettingsList extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('ShowBo', style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.3)),
-                    Text('Video Player · $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
+                    _VersionTap(
+                      store: store,
+                      child: Text('Video Player · $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
+                    ),
                     const SizedBox(height: Tokens.pad),
                     Text(
                       'A private media player. Everything stays on your device: no internet, no ads, no tracking.',
@@ -350,6 +394,80 @@ class SettingsList extends StatelessWidget {
               ),
             ),
           ),
+
+          // ---------------- Developer (hidden until the version number is tapped 7 times)
+          if (store.get(S.devMode)) ...[
+            const SectionHeader('Developer', icon: Icons.code_rounded),
+            const Note('For finding out why a file misbehaves. Auto and the normal values are what ShowBo uses otherwise. Nothing here leaves your device.'),
+            toggle(S.devStats, 'Stats overlay', 'Codec, frame rate, bitrate, dropped frames, decoder and memory over the video, with a copy button'),
+            ChoiceRow<DecodeMode>(
+              label: 'Decoding',
+              detail: 'From the next video. Hardware skips the careful start and can freeze some 10-bit files; software uses far more of the processor.',
+              value: store.get(S.devDecoding),
+              options: const [(DecodeMode.auto, 'Auto'), (DecodeMode.hardware, 'Hardware'), (DecodeMode.software, 'Software')],
+              onChanged: (v) => store.set(S.devDecoding, v),
+            ),
+            ChoiceRow<double>(
+              label: 'Read ahead',
+              detail: 'How much of the file is read in advance. More rides out a slow disk; less saves memory.',
+              value: store.get(S.devReadAhead),
+              options: const [(16.0, '16 MB'), (32.0, '32 MB'), (64.0, '64 MB'), (128.0, '128 MB')],
+              onChanged: (v) => store.set(S.devReadAhead, v),
+            ),
+            ChoiceRow<int>(
+              label: 'Spare frames',
+              detail: 'Frames the graphics decoder keeps ready. Fewer saves memory on 4K but can drop frames.',
+              value: store.get(S.devSpareFrames),
+              options: const [(0, 'Normal'), (2, '2'), (3, '3'), (4, '4'), (6, '6')],
+              onChanged: (v) => store.set(S.devSpareFrames, v),
+            ),
+            toggle(S.devVerboseLog, 'Detailed engine log', 'Also keeps the engine\'s information messages. Applies the next time ShowBo starts'),
+            if (engine != null)
+              ListTile(
+                leading: const Icon(Icons.receipt_long_outlined),
+                title: const Text('Engine log'),
+                subtitle: const Text('The latest messages from the player engine, kept in memory only'),
+                onTap: () => _showLog(context),
+              ),
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('Copy settings backup'),
+              subtitle: const Text('Every setting as text, to keep or paste on another device. No videos or history.'),
+              onTap: () {
+                Clipboard.setData(ClipboardData(text: store.exportSettings()));
+                _say(context, 'Settings copied');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.content_paste_rounded),
+              title: const Text('Paste settings backup'),
+              subtitle: const Text('Applies a backup you copied'),
+              onTap: () async {
+                final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+                final n = text == null ? null : store.importSettings(text);
+                if (context.mounted) _say(context, n == null ? 'The clipboard does not hold a ShowBo settings backup' : 'Applied $n settings');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.restart_alt_rounded),
+              title: const Text('Reset all settings'),
+              subtitle: const Text('Back to how ShowBo first looked. Your videos, history and groups stay.'),
+              onTap: () async {
+                if (await confirm(context, 'Reset all settings?', 'Every option goes back to its normal value.', 'Reset')) {
+                  store.reset([
+                    for (final s in S.all)
+                      if (s != S.devMode) s,
+                  ]);
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Hide developer settings'),
+              subtitle: const Text('Your choices here stop applying. Tap the version number 7 times to bring them back.'),
+              onTap: () => store.set(S.devMode, false),
+            ),
+          ],
         ]);
       },
     );
@@ -534,7 +652,7 @@ class _SubtitlePreview extends StatelessWidget {
       child: Container(
         height: 120,
         color: const Color(0xFF2A3A4A),
-        alignment: Alignment(0, 1 - store.get(S.subtitleLift) / 30 * 1.6 - 0.2),
+        alignment: Alignment(0, 0.8 - store.get(S.subtitleLift) / 85 * 1.6),
         child: Text(
           'This is how subtitles look',
           textAlign: TextAlign.center,
@@ -548,4 +666,36 @@ class _SubtitlePreview extends StatelessWidget {
       ),
     ),
   );
+}
+
+void _say(BuildContext context, String text) => ScaffoldMessenger.of(context)
+  ..hideCurrentSnackBar()
+  ..showSnackBar(SnackBar(content: Text(text)));
+
+/// Tapping the version number seven times turns the developer settings on, like Android's build number.
+class _VersionTap extends StatefulWidget {
+  const _VersionTap({required this.store, required this.child});
+  final AppStore store;
+  final Widget child;
+  @override
+  State<_VersionTap> createState() => _VersionTapState();
+}
+
+class _VersionTapState extends State<_VersionTap> {
+  int _taps = 0;
+
+  void _tap() {
+    if (widget.store.get(S.devMode)) return _say(context, 'Developer settings are on. They are at the bottom of Settings.');
+    _taps++;
+    final left = 7 - _taps;
+    if (left <= 0) {
+      widget.store.set(S.devMode, true);
+      _say(context, 'Developer settings are on. They are at the bottom of Settings.');
+    } else if (left <= 3) {
+      _say(context, left == 1 ? '1 more tap to turn on developer settings' : '$left more taps to turn on developer settings');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(behavior: HitTestBehavior.opaque, onTap: _tap, child: widget.child);
 }

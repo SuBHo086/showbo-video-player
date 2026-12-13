@@ -15,12 +15,13 @@ class EngineTrack {
 /// How subtitles look; drawn by the app so every platform matches.
 @immutable
 class SubtitleLook {
-  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4});
+  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4, this.raise = 0});
   final double scale;
   final Color color;
   final double background; // 0–1 opacity of the box behind the text
   final bool bold;
   final double lift; // % of the picture height above the bottom edge
+  final double raise; // extra logical pixels up, so the lines clear the control panel while it is shown
 }
 
 /// Sound shaping for video and music. Built only from filters the bundled libmpv contains
@@ -80,6 +81,9 @@ class SoundSettings {
   }
 }
 
+/// How video is decoded. Auto picks per file; the other two are for finding out why a file misbehaves.
+enum DecodeMode { auto, hardware, software }
+
 /// The only way the UI talks to playback. Implementations wrap a media
 /// engine (libmpv today); screens never import the engine package directly.
 abstract class PlaybackEngine extends ChangeNotifier {
@@ -131,6 +135,16 @@ abstract class PlaybackEngine extends ChangeNotifier {
 
   /// The open file's tags (title, artist, lyrics…), keys in lower case. Empty if none or not loaded yet.
   Future<Map<String, String>> tags();
+
+  /// Developer settings. They take effect from the next file opened.
+  /// [spareFrames] 0 keeps the engine's own number; [readAheadMb] is how much of the file is read ahead.
+  void setDeveloperOptions({DecodeMode decoding = DecodeMode.auto, int readAheadMb = 32, int spareFrames = 0});
+
+  /// What the engine reports about the open file and itself, by the engine's own property names. Missing ones are left out.
+  Future<Map<String, String>> stats();
+
+  /// The engine's recent messages, oldest first (kept in memory only).
+  List<String> get logLines;
 
   /// Moves sound or subtitles earlier (negative) or later; resets to zero for each new file.
   Duration get audioDelay;

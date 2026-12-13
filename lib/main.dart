@@ -19,7 +19,7 @@ Future<void> main(List<String> args) async {
     if (!store.isSet(S.blur)) store.set(S.blur, false);
     if (!store.isSet(S.lightEffects)) store.set(S.lightEffects, true);
   }
-  final engine = MediaKitEngine();
+  final engine = MediaKitEngine(verboseLog: store.get(S.devMode) && store.get(S.devVerboseLog));
   runApp(ShowBoApp(engine: engine, store: store, library: Library(store), music: MusicController(engine, store)));
 }
 
