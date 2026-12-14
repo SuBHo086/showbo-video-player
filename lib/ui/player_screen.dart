@@ -55,6 +55,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool? _rotate; // the rotate button's choice for this video: true landscape, false portrait
   bool? _appliedLand = false; // sentinel: false≠null so the first apply always runs
   Timer? _hide, _hintTimer, _resumeTimer, _volumeWatch;
+  void Function(String, Duration)? _musicButtons; // whoever had the headset buttons before this screen
+  bool? _mediaPlaying; // what the notification was last told
   (IconData, String, double?)? _hint; // icon, text, level 0–1
   Duration? _resumedAt;
   DateTime _lastSave = DateTime.now();
@@ -103,6 +105,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     e.addListener(_onEngine);
     e.position.addListener(_onPosition);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    if (!Device.isDesktop) {
+      // Headset buttons, the notification and the lock screen work for videos too, like for music.
+      _musicButtons = Device.mediaHandler;
+      Device.mediaHandler = _onMediaButton;
+    }
     Device.volume().then((v) {
       if (mounted) setState(() => _volume = v);
     });
@@ -126,6 +133,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _hintTimer?.cancel();
     _resumeTimer?.cancel();
     _volumeWatch?.cancel();
+    if (!Device.isDesktop && Device.mediaHandler == _onMediaButton) {
+      Device.mediaHandler = _musicButtons;
+      if (_owner == this) Device.mediaStop();
+    }
     // A newer player screen may already be playing: then the player and the screen settings are its, not ours.
     if (_owner == this) {
       _owner = null;
@@ -176,6 +187,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
     await e.open(Uri.parse(item.uri), title: item.name, start: start);
     if (!mounted) return;
+    _mediaPlaying = null; // a new video: the notification gets its title
+    _tellMedia();
     _applyOrientation();
     _poke();
     if (start != null) {
@@ -205,9 +218,36 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (DateTime.now().difference(_lastSave) > const Duration(seconds: 5)) _save();
   }
 
+  void _onMediaButton(String action, Duration position) {
+    if (!mounted) return;
+    switch (action) {
+      case 'play':
+        if (!e.playing) e.playOrPause();
+      case 'pause':
+        if (e.playing) e.playOrPause();
+      case 'next':
+        if (widget.items.length > 1 && _i < widget.items.length - 1) _play(_i + 1);
+      case 'prev':
+        if (widget.items.length > 1 && _i > 0) _play(_i - 1);
+      case 'seek':
+        e.seek(position);
+      case 'stop':
+        if (e.playing) e.playOrPause();
+        Device.mediaStop();
+        _mediaPlaying = null;
+    }
+  }
+
+  void _tellMedia() {
+    if (Device.isDesktop || !e.hasMedia || _mediaPlaying == e.playing) return;
+    _mediaPlaying = e.playing;
+    Device.mediaUpdateVideo(title: item.name, playing: e.playing, position: e.position.value, duration: e.duration);
+  }
+
   void _onEngine() {
     if (!mounted) return;
     setState(() {});
+    _tellMedia();
     _applyOrientation();
     if (_wasPlaying && !e.playing) _save(); // paused
     _wasPlaying = e.playing;
@@ -679,6 +719,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _seekTo = _seekBase + span * ((d.localPosition.dx - _dragStartX) / size.width);
         if (_seekTo < Duration.zero) _seekTo = Duration.zero;
         if (_seekTo > e.duration) _seekTo = e.duration;
+        e.scrub(_seekTo); // the picture follows the swipe
         final diff = _seekTo - _seekBase;
         _showHint(
           diff.isNegative ? Icons.fast_rewind_rounded : Icons.fast_forward_rounded,
@@ -1491,6 +1532,8 @@ class PlayerTimeline extends StatefulWidget {
 
 class _PlayerTimelineState extends State<PlayerTimeline> {
   double? _drag; // ms while the finger is down, so the thumb doesn't jump back to the playhead
+  double? _landing; // ms just sought to: shown until the player reports it got there, so the thumb doesn't bounce back first
+  DateTime _landingUntil = DateTime(0);
 
   // seek preview: one picture request at a time, the newest wanted second next
   final _portal = OverlayPortalController();
@@ -1502,6 +1545,7 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
 
   void _scrubTo(double ms) {
     setState(() => _drag = ms);
+    widget.engine.scrub(Duration(milliseconds: ms.round())); // the picture follows the finger
     widget.onScrub();
     _showPreview(ms);
   }
@@ -1565,7 +1609,11 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
   }
 
   void _commit() {
-    if (_drag != null) widget.engine.seek(Duration(milliseconds: _drag!.round()));
+    if (_drag != null) {
+      widget.engine.seek(Duration(milliseconds: _drag!.round()));
+      _landing = _drag;
+      _landingUntil = DateTime.now().add(const Duration(seconds: 2)); // a seek that never lands must not freeze the thumb
+    }
     setState(() => (_drag = null, _want = null));
     if (_hover == null) _portal.hide();
   }
@@ -1625,7 +1673,8 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
       valueListenable: widget.engine.position,
       builder: (context, pos, _) {
         final max = widget.engine.duration.inMilliseconds.toDouble();
-        final v = (_drag ?? pos.inMilliseconds.toDouble()).clamp(0.0, max > 0 ? max : 0.0);
+        if (_landing != null && ((pos.inMilliseconds - _landing!).abs() < 1000 || DateTime.now().isAfter(_landingUntil))) _landing = null;
+        final v = (_drag ?? _landing ?? pos.inMilliseconds.toDouble()).clamp(0.0, max > 0 ? max : 0.0);
         final frac = max > 0 ? v / max : 0.0;
         final now = Duration(milliseconds: v.round());
         final pointed = _drag ?? _hover; // the preview follows the drag, or the mouse

@@ -68,6 +68,9 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   Future<void> setRate(double rate) async {}
   @override
   Future<void> close() async {}
+  int scrubs = 0;
+  @override
+  Future<void> scrub(Duration to) async => scrubs++;
   @override
   Widget buildView({required SubtitleLook look, required BoxFit fit}) => const ColoredBox(color: Color(0xFF000000));
   @override

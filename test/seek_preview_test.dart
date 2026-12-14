@@ -7,6 +7,7 @@ import 'package:showbo/engine/playback_engine.dart';
 import 'package:showbo/library/library.dart';
 import 'package:showbo/platform/device.dart';
 import 'package:showbo/store/app_store.dart';
+import 'package:showbo/ui/format.dart';
 import 'package:showbo/ui/player_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 import 'package:showbo/ui/widgets.dart';
@@ -19,6 +20,9 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   Duration? sought;
   @override
   Future<void> seek(Duration to) async => sought = to;
+  int scrubs = 0;
+  @override
+  Future<void> scrub(Duration to) async => scrubs++;
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
@@ -64,9 +68,14 @@ void main() {
       expect(shown.evaluate().length, greaterThanOrEqualTo(3), reason: 'two time labels under the bar plus the preview');
       final above = [for (var i = 0; i < shown.evaluate().length; i++) tester.getRect(shown.at(i))].where((r) => r.bottom <= bar.top + 1 && r.top >= 0);
       expect(above, isNotEmpty, reason: 'the preview sits above the bar, on screen');
+      expect(engine.scrubs, greaterThan(0), reason: 'the picture follows the finger during the drag');
+      expect(engine.sought, isNull, reason: 'the exact seek waits for the release');
       await g.up();
       await tester.pump();
       expect(engine.sought, isNotNull);
+      // The player hasn't reported the new place yet: the bar stays where it was let go instead of bouncing back first.
+      final labels = [for (final e in find.textContaining(':').evaluate()) (e.widget as Text).data];
+      expect(labels, contains(formatTime(engine.sought!)), reason: 'the time shown is the place let go, not the old one');
     });
   }
 }

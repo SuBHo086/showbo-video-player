@@ -187,6 +187,49 @@ class Device {
     'durationMs': song.duration.inMilliseconds,
   });
 
+  /// Why ShowBo's last few runs ended, newest first, as Android recorded it. Null where the system doesn't keep this
+  /// (Android 10 and older, Windows).
+  static Future<List<String>?> lastExits() async {
+    try {
+      final list = await _ch.invokeListMethod<Map<Object?, Object?>>('lastExits');
+      return list?.map(describeExit).toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// One line per ended run: when, why, memory in use, and Android's own note.
+  static String describeExit(Map<Object?, Object?> m) {
+    const reasons = {
+      1: 'closed normally',
+      2: 'stopped by a signal',
+      3: 'ran out of memory (Android closed it)',
+      4: 'crashed (app code)',
+      5: 'crashed (video engine / native code)',
+      6: 'froze and stopped answering (ANR)',
+      7: 'failed to start',
+      8: 'closed after a permission change',
+      9: 'used too many resources',
+      10: 'closed by the user',
+      11: 'force-stopped by the user',
+      12: 'closed because something it depends on stopped',
+      13: 'closed for another reason',
+      14: 'frozen by the phone',
+      15: 'closed by a package change',
+      16: 'closed by a package update',
+    };
+    final when = DateTime.fromMillisecondsSinceEpoch((m['time'] as num?)?.toInt() ?? 0);
+    final mb = ((m['rssKb'] as num?) ?? 0) / 1024;
+    final desc = (m['description'] as String?) ?? '';
+    final trace = m['trace'] as String?;
+    return [
+      '${when.toString().substring(0, 19)}  ${reasons[m['reason']] ?? 'reason ${m['reason']}'}',
+      if (mb > 0) 'memory in use: ${mb.round()} MB',
+      if (desc.isNotEmpty) desc,
+      ?trace,
+    ].join('\n');
+  }
+
   /// A phone with little memory (Android's own low-RAM flag, or under about 3 GB): heavy effects start off there.
   static Future<bool> isLowEnd() async {
     try {
@@ -195,6 +238,17 @@ class Device {
       return false; // not Android: assume a capable device
     }
   }
+
+  /// The same notification and headset buttons for a video that is playing (no cover picture).
+  static Future<void> mediaUpdateVideo({required String title, required bool playing, required Duration position, required Duration duration}) =>
+      _ch.invokeMethod('mediaUpdate', {
+        'title': title,
+        'artist': '',
+        'songId': -1,
+        'playing': playing,
+        'positionMs': position.inMilliseconds,
+        'durationMs': duration.inMilliseconds,
+      });
 
   static Future<void> mediaStop() => _ch.invokeMethod('mediaStop');
 
@@ -210,6 +264,13 @@ class Device {
   /// A video or song opened from outside while the app runs (Android "Open with", or a second double-click in Explorer).
   static void onOpened(void Function(OpenedFile file) handle) {
     _onOpened = handle;
+    _listen();
+  }
+
+  /// Who gets the headset and notification buttons now. The video player takes them while it is open and gives them back.
+  static void Function(String, Duration)? get mediaHandler => _onMedia;
+  static set mediaHandler(void Function(String, Duration)? h) {
+    _onMedia = h;
     _listen();
   }
 

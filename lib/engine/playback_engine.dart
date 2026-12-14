@@ -119,6 +119,10 @@ abstract class PlaybackEngine extends ChangeNotifier {
   Future<void> playOrPause();
   Future<void> setRate(double rate);
   Future<void> seek(Duration to);
+
+  /// While the user drags the progress bar: shows the picture near [to] quickly (the nearest key frame), keeping up with
+  /// the finger. The exact place comes from [seek] when the drag ends.
+  Future<void> scrub(Duration to);
   Future<void> selectAudio(String id);
 
   /// null turns subtitles off.

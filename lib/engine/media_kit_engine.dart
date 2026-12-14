@@ -366,8 +366,30 @@ class MediaKitEngine extends PlaybackEngine {
     if (rate != _player.state.rate) await _player.setRate(rate);
   }
 
+  Duration? _scrubNext; // the latest place asked for while a scrub was still running
+  bool _scrubbing = false;
+
+  @override
+  Future<void> scrub(Duration to) async {
+    _scrubNext = to;
+    if (_scrubbing) return; // one at a time; only the newest place counts
+    _scrubbing = true;
+    try {
+      while (_scrubNext != null) {
+        final t = _scrubNext!;
+        _scrubNext = null;
+        await _np.command(['seek', (t.inMilliseconds / 1000).toStringAsFixed(3), 'absolute+keyframes']);
+      }
+    } catch (_) {
+      // not loaded yet: the exact seek at the end of the drag still lands
+    } finally {
+      _scrubbing = false;
+    }
+  }
+
   @override
   Future<void> seek(Duration to) {
+    _scrubNext = null; // a scrub still queued must not land after the exact place
     final max = _duration > Duration.zero ? _duration : to;
     return _player.seek(to < Duration.zero ? Duration.zero : (to > max ? max : to));
   }

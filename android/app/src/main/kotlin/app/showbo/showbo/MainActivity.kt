@@ -99,6 +99,18 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(b) }
                     }
                 }
+                "lastExits" -> {
+                    // Why the app's last runs ended, as Android recorded it (crash, out of memory, closed…). Read only when asked; stays on the phone.
+                    if (Build.VERSION.SDK_INT < 30) { result.success(null); return@setMethodCallHandler }
+                    val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    val list = runCatching { am.getHistoricalProcessExitReasons(packageName, 0, 5) }.getOrDefault(emptyList())
+                    result.success(list.map { e ->
+                        val trace = if (Build.VERSION.SDK_INT >= 31 && e.reason == android.app.ApplicationExitInfo.REASON_ANR) {
+                            runCatching { e.traceInputStream?.bufferedReader()?.use { r -> r.readText().take(32_000) } }.getOrNull()
+                        } else null
+                        mapOf("reason" to e.reason, "time" to e.timestamp, "description" to (e.description ?: ""), "rssKb" to e.rss, "status" to e.status, "trace" to trace)
+                    })
+                }
                 "lowEnd" -> {
                     val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                     val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }

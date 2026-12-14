@@ -18,6 +18,40 @@ class SettingsList extends StatelessWidget {
   final PlaybackEngine? engine; // for the developer tools that read the engine
   final double bottomPadding;
 
+  Future<void> _showExits(BuildContext context) async {
+    final exits = await Device.lastExits();
+    if (!context.mounted) return;
+    await showPanel<void>(context, (_) {
+      final text = exits == null ? null : exits.join('\n\n');
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader('Why ShowBo last closed', icon: Icons.history_rounded),
+          Expanded(
+            child: text == null || text.isEmpty
+                ? ListView(children: [Note(exits == null ? 'Android 10 and older do not keep this.' : 'Nothing recorded yet.')])
+                : ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: Tokens.pad),
+                    children: [SelectableText(text, style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, height: 1.4))],
+                  ),
+          ),
+          if (text != null && text.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(Tokens.pad),
+              child: FilledButton.tonalIcon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: text));
+                  _say(context, 'Copied');
+                },
+                icon: const Icon(Icons.copy_rounded),
+                label: const Text('Copy'),
+              ),
+            ),
+        ],
+      );
+    });
+  }
+
   void _showLog(BuildContext context) => showPanel<void>(context, (_) {
     final lines = engine!.logLines;
     return Column(
@@ -373,7 +407,7 @@ class SettingsList extends StatelessWidget {
                     Text('ShowBo', style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.3)),
                     _VersionTap(
                       store: store,
-                      child: Text('Video Player · $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
+                      child: Text('Video Player · Version $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
                     ),
                     const SizedBox(height: Tokens.pad),
                     Text(
@@ -428,6 +462,13 @@ class SettingsList extends StatelessWidget {
                 title: const Text('Engine log'),
                 subtitle: const Text('The latest messages from the player engine, kept in memory only'),
                 onTap: () => _showLog(context),
+              ),
+            if (!Device.isDesktop)
+              ListTile(
+                leading: const Icon(Icons.history_rounded),
+                title: const Text('Why ShowBo last closed'),
+                subtitle: const Text('What Android recorded about the last few runs: a crash, running out of memory, or a normal close'),
+                onTap: () => _showExits(context),
               ),
             ListTile(
               leading: const Icon(Icons.copy_rounded),
