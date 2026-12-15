@@ -30,7 +30,12 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   @override
   Future<void> setFrameMode(bool on) async => frameMode = on;
   @override
-  Future<void> seek(Duration to) async => seeks++;
+  Future<void> seek(Duration to) async {
+    seeks++;
+    lastSeek = to;
+  }
+
+  Duration? lastSeek;
   @override
   Future<void> playOrPause() async {}
   @override
@@ -246,6 +251,17 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
     expect(_opacity(tester), 1, reason: 'the delayed tap does not toggle it a second time');
+    await _done(tester);
+  });
+
+  testWidgets('skipping several times in a row adds up from where the last skip was aimed, though the picture lags behind', (tester) async {
+    final (engine, store) = await _open(tester);
+    final step = store.get(S.skipSeconds);
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight); // the position stays at 1:00, like a picture that lags behind
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(engine.lastSeek, const Duration(minutes: 1) + Duration(seconds: step * 3), reason: 'three skips in a row: three steps, not one');
     await _done(tester);
   });
 

@@ -379,6 +379,12 @@ class MediaKitEngine extends PlaybackEngine {
         final t = _scrubNext!;
         _scrubNext = null;
         await _np.command(['seek', (t.inMilliseconds / 1000).toStringAsFixed(3), 'absolute+keyframes']);
+        // mpv does seeks one at a time and queues the rest: wait for this one to finish, then go to the newest place only.
+        final until = DateTime.now().add(const Duration(milliseconds: 700));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        while (DateTime.now().isBefore(until) && await _np.getProperty('seeking') == 'yes') {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
       }
     } catch (_) {
       // not loaded yet: the exact seek at the end of the drag still lands
@@ -387,11 +393,25 @@ class MediaKitEngine extends PlaybackEngine {
     }
   }
 
+  DateTime _lastSeek = DateTime(0);
+  Timer? _settle;
+
+  /// An exact seek decodes from the key frame before the place (measured 0.3–0.8 s each on a Vega 8 at 1080p), and mpv does
+  /// them one after another. Skipping five times in a second queued seconds of work and the picture stuttered and went
+  /// black between the seeks. So a seek that follows another within 0.4 s waits, and only the last place is sought, once,
+  /// when the skipping pauses (the picture stays on its last frame meanwhile).
   @override
   Future<void> seek(Duration to) {
     _scrubNext = null; // a scrub still queued must not land after the exact place
     final max = _duration > Duration.zero ? _duration : to;
-    return _player.seek(to < Duration.zero ? Duration.zero : (to > max ? max : to));
+    final at = to < Duration.zero ? Duration.zero : (to > max ? max : to);
+    final now = DateTime.now();
+    final burst = now.difference(_lastSeek) < const Duration(milliseconds: 400);
+    _lastSeek = now;
+    _settle?.cancel();
+    if (!burst) return _player.seek(at);
+    _settle = Timer(const Duration(milliseconds: 250), () => _player.seek(at));
+    return Future.value();
   }
 
   @override
@@ -508,6 +528,7 @@ class MediaKitEngine extends PlaybackEngine {
   void dispose() {
     _errorTimer?.cancel();
     _sizeTimer?.cancel();
+    _settle?.cancel();
     for (final s in _subs) {
       s.cancel();
     }

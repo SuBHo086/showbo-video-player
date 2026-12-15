@@ -65,6 +65,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   final _barKey = GlobalKey(), _picKey = GlobalKey();
   double _barRise = 0, _picH = 0; // px from the picture's bottom edge up to the control panel (0 while hidden); picture height
   double? _subDrag; // subtitle height in %, while the user holds the subtitles
+  Duration? _skipTarget; // where the last skip was aimed
   Offset? _tapAt; // where a single finger or mouse button went down, to tell a tap from a drag
   Duration _tapTime = Duration.zero;
   Duration _lastTap = const Duration(days: -1); // when the last single tap ended
@@ -607,9 +608,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _skipBy(bool forward) {
     final step = store.get(S.skipSeconds);
-    e.seek(e.position.value + Duration(seconds: forward ? step : -step));
     final now = DateTime.now();
     final chain = _skip != null && _skip!.forward == forward && now.difference(_lastSkip) < const Duration(milliseconds: 900);
+    // Several skips in a row add up from where the last one was aimed, not from the picture's position, which lags behind them.
+    final base = now.difference(_lastSkip) < const Duration(milliseconds: 900) && _skipTarget != null ? _skipTarget! : e.position.value;
+    _skipTarget = base + Duration(seconds: forward ? step : -step);
+    if (_skipTarget! < Duration.zero) _skipTarget = Duration.zero;
+    e.seek(_skipTarget!);
     _lastSkip = now;
     setState(() => _skip = _SkipEvent(forward, chain ? _skip!.total + step : step, (_skip?.tick ?? 0) + 1));
   }
