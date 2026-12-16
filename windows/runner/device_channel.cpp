@@ -923,6 +923,11 @@ class Device : public std::enable_shared_from_this<Device> {
     } else if (m == "setFullscreen") {
       SetFullscreen(BoolArg(call, "value"));
       r->Success();
+    } else if (m == "openUrl") {
+      // Hands an https address to the default browser; ShowBo itself never goes online.
+      const auto url = StringArg(call, "url");
+      r->Success(EncodableValue(url.rfind("https://", 0) == 0 &&
+                                reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", Wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32));
     } else if (m == "isFullscreen") {
       r->Success(EncodableValue(!(GetWindowLong(window_, GWL_STYLE) & WS_OVERLAPPEDWINDOW)));
     } else {

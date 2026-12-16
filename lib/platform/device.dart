@@ -151,6 +151,9 @@ class Device {
   /// Asks for one kind ('video' or 'audio'): 'granted', 'denied', or 'blocked' (refused twice; only the app's settings page can allow it now).
   static Future<String> requestAccess(String kind) async => await _ch.invokeMethod<String>('requestAccess', {'kind': kind}) ?? 'denied';
 
+  /// Opens an https link in the user's own browser (ShowBo never goes online itself); false if nothing could open it.
+  static Future<bool> openUrl(String url) async => await _ch.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
+
   /// Android's settings page for ShowBo, where blocked permissions can still be allowed.
   static Future<void> openAppSettings() => _ch.invokeMethod('openAppSettings');
 

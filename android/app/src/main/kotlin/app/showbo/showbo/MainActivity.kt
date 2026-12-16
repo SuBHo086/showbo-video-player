@@ -84,6 +84,14 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "openUrl" -> {
+                    // Hands an https address to the user's browser; ShowBo itself never goes online.
+                    val url = call.argument<String>("url") ?: ""
+                    val ok = url.startsWith("https://") && runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.isSuccess
+                    result.success(ok)
+                }
                 "openAppSettings" -> {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
                     result.success(null)

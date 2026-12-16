@@ -31,7 +31,11 @@ enum VideoFit { fit, fill, stretch }
 
 enum SkipAnimation { ripple, simple, arrows, pulse, off }
 
-enum VisualizerStyle { glow, ember, halo, wave, bars, nebula, fluid, aurora, particles, off }
+enum VisualizerStyle { glow, ember, halo, wave, bars, nebula, fluid, aurora, particles, flare, drift, bloom, echo, off }
+
+enum CoverShape { circle, cd, rounded }
+
+enum MusicBackdrop { glow, black, cover, blurred, animated, colours, theme, none, picture }
 
 enum LoopMode { off, all, one }
 
@@ -160,6 +164,9 @@ abstract final class S {
   // Music
   static const visualizer = EnumSetting('visualizer', VisualizerStyle.glow, VisualizerStyle.values);
   static const visualizerAccent = BoolSetting('visualizerAccent', false); // paint every style in the accent colour
+  static const coverShape = EnumSetting('coverShape', CoverShape.circle, CoverShape.values);
+  static const musicBackdrop = EnumSetting('musicBackdrop', MusicBackdrop.glow, MusicBackdrop.values);
+  static const musicBackdropPicture = StringSetting('musicBackdropPicture', ''); // a copy of the picture the user chose, kept in the app's own folder
   static const visualizerIntensity = NumSetting('visualizerIntensity', 1, 0.4, 2);
   static const lightEffects = BoolSetting('lightEffects', false); // set on first run for low-memory phones
   static const repeat = EnumSetting('repeat', LoopMode.off, LoopMode.values);
@@ -234,6 +241,9 @@ abstract final class S {
     visualizer,
     visualizerAccent,
     visualizerIntensity,
+    coverShape,
+    musicBackdrop,
+    musicBackdropPicture,
     lightEffects,
     repeat,
     shuffle,

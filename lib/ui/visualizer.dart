@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -7,6 +8,28 @@ import 'package:flutter/scheduler.dart';
 import '../engine/playback_engine.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
+
+const coverShapeNames = {CoverShape.circle: 'Round', CoverShape.cd: 'CD (spins)', CoverShape.rounded: 'Rounded rectangle'};
+
+/// The moving picture behind each of the light styles (Settings → Song background → Style scene).
+const visualizerScenes = {
+  VisualizerStyle.flare: 'assets/backdrops/flare.webp',
+  VisualizerStyle.drift: 'assets/backdrops/drift.webp',
+  VisualizerStyle.bloom: 'assets/backdrops/bloom.webp',
+  VisualizerStyle.echo: 'assets/backdrops/echo.webp',
+};
+
+const musicBackdropNames = {
+  MusicBackdrop.glow: 'Style scene',
+  MusicBackdrop.black: 'Blank (black, your accent colour)',
+  MusicBackdrop.cover: 'Cover photo',
+  MusicBackdrop.blurred: 'Blurred cover',
+  MusicBackdrop.animated: 'Animated lights',
+  MusicBackdrop.colours: 'Visualizer colours',
+  MusicBackdrop.theme: 'App dark background',
+  MusicBackdrop.none: 'None',
+  MusicBackdrop.picture: 'My picture',
+};
 
 const visualizerNames = {
   VisualizerStyle.glow: 'Glow',
@@ -18,6 +41,10 @@ const visualizerNames = {
   VisualizerStyle.fluid: 'Fluid',
   VisualizerStyle.aurora: 'Aurora',
   VisualizerStyle.particles: 'Particles',
+  VisualizerStyle.flare: 'Flare',
+  VisualizerStyle.drift: 'Drift',
+  VisualizerStyle.bloom: 'Bloom',
+  VisualizerStyle.echo: 'Echo',
   VisualizerStyle.off: 'Off',
 };
 
@@ -29,6 +56,10 @@ const _palettes = <VisualizerStyle, List<int>>{
   VisualizerStyle.wave: [0xFF9FE8FF, 0xFF1B6A9A, 0xFF03090F, 0xFFE6FAFF],
   VisualizerStyle.bars: [0xFFFFFFFF, 0xFF6A5A8A, 0xFF0B0810, 0xFFFFFFFF],
   VisualizerStyle.nebula: [0xFFFF6A8A, 0xFF5A3CFF, 0xFF08050F, 0xFF3CC8FF],
+  VisualizerStyle.flare: [0xFFFFAB62, 0xFFFF4854, 0xFF31150E, 0xFFFFDF84],
+  VisualizerStyle.drift: [0xFF6DE8FF, 0xFF14EDB3, 0xFF062638, 0xFF487AFF],
+  VisualizerStyle.bloom: [0xFFF6A3E6, 0xFF8272FF, 0xFF261335, 0xFFFF547C],
+  VisualizerStyle.echo: [0xFFB3FA80, 0xFF20CFA5, 0xFF0B261F, 0xFFF7F984],
 };
 
 List<Color> visualizerColors(VisualizerStyle s, Color accent, {required bool useAccent}) {
@@ -49,6 +80,10 @@ const _artShare = {
   VisualizerStyle.fluid: .17,
   VisualizerStyle.aurora: .19,
   VisualizerStyle.particles: .18,
+  VisualizerStyle.flare: .17,
+  VisualizerStyle.drift: .15,
+  VisualizerStyle.bloom: .15,
+  VisualizerStyle.echo: .15,
   VisualizerStyle.off: .26,
 };
 
@@ -67,6 +102,8 @@ class Visualizer extends StatefulWidget {
     required this.cover,
     this.centerY = 0.5,
     this.showCover = true,
+    this.roundCover = true,
+    this.dim = .4,
     this.light = false,
   });
   final PlaybackEngine engine;
@@ -78,6 +115,8 @@ class Visualizer extends StatefulWidget {
   final Widget Function(double diameter) cover;
   final double centerY; // where the cover sits, as a share of the height
   final bool showCover;
+  final double dim; // how much black goes over the background (0 for the light styles' own glow)
+  final bool roundCover; // false: the glow behind the cover is a rounded square instead of a circle
   final bool light; // slower phones: 30 frames a second, no dust, still background, no moving cover shadow
   @override
   State<Visualizer> createState() => _VisualizerState();
@@ -262,7 +301,7 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
                   ),
             child: RepaintBoundary(child: widget.background),
           ),
-          const ColoredBox(color: Color(0x66000000)),
+          if (widget.dim > 0) ColoredBox(color: Color.fromRGBO(0, 0, 0, widget.dim)),
           RepaintBoundary(child: CustomPaint(painter: _Painter(this, widget.style, colors, _frame, front: false))),
           if (widget.showCover)
             Positioned(
@@ -278,7 +317,8 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
                       ? child
                       : DecoratedBox(
                           decoration: BoxDecoration(
-                            shape: BoxShape.circle,
+                            shape: widget.roundCover ? BoxShape.circle : BoxShape.rectangle,
+                            borderRadius: widget.roundCover ? null : BorderRadius.circular(_artR * .44),
                             boxShadow: [BoxShadow(color: colors[0].withValues(alpha: .55), blurRadius: 18 + _bass * 30)],
                           ),
                           child: child,
@@ -346,14 +386,108 @@ class _Painter extends CustomPainter {
   }
 
   void _haloArc(Canvas canvas, double from) {
-    final r = v._artR / .9, s = 1 + v._bass * .1, lw = (2 + v._bass * 9) * v._u / 200;
-    final rect = Rect.fromCenter(center: Offset.zero, width: r * 4 * s, height: r * .96 * s);
+    final r = v._artR / .9, s = 1 + v._bass * .1, u = v._u / 200;
+    final open = .16 + .16 * (.5 + .5 * math.sin(v._t * .35)); // the rings tip open and closed, like a planet turning
     canvas.save();
     canvas.translate(v._c.dx, v._c.dy);
-    canvas.rotate(-.2 + math.sin(v._t * .4) * .05);
-    canvas.drawArc(rect, from, math.pi, false, _stroke(_glow(colors[0].withValues(alpha: .6), 4 * v._u / 200), lw * 2.2));
-    canvas.drawArc(rect, from, math.pi, false, _stroke(Paint()..color = colors[3], lw * .5));
+    canvas.rotate(-.3 + math.sin(v._t * .23) * .22);
+    for (final (k, scale, w, alpha) in [(0, 1.0, 1.0, .9), (1, 1.14, .5, .55), (2, 1.28, .35, .35)]) {
+      final rect = Rect.fromCenter(center: Offset.zero, width: r * 4 * s * scale, height: r * 4 * s * scale * open);
+      final lw = (1.5 + v._bass * 7) * u * w;
+      // Each ring is a run of arcs that travel round it, the rings turning in alternating directions and faster with the music.
+      final period = math.pi / 9, dash = period * .62, off = (v._phase * (k.isEven ? 1 : -1.3) * .6) % period;
+      final path = Path();
+      for (var a = from - period + off; a < from + math.pi; a += period) {
+        final st = math.max(a, from), en = math.min(a + dash, from + math.pi);
+        if (en > st) path.addArc(rect, st, en - st);
+      }
+      canvas.drawPath(path, _stroke(_glow(colors[0].withValues(alpha: .6 * alpha), 4 * u), lw * 2.2));
+      canvas.drawPath(path, _stroke(Paint()..color = colors[3].withValues(alpha: alpha), lw * .5));
+    }
     canvas.restore();
+  }
+
+  /// The four light styles share one look: a diagonal gradient ink (deep, bright, glow), thin round-capped lines, no extra glow or dust.
+  static const lite = {VisualizerStyle.flare, VisualizerStyle.drift, VisualizerStyle.bloom, VisualizerStyle.echo};
+
+  double _b(int i) => v.band(i / 47); // 48 bands, bass to treble
+
+  Shader _ink(Offset c, double u, [double alpha = 1]) => LinearGradient(
+    colors: [
+      colors[1].withValues(alpha: alpha),
+      colors[0].withValues(alpha: alpha),
+      colors[3].withValues(alpha: alpha),
+    ],
+    stops: const [0, .52, 1],
+  ).createShader(Rect.fromPoints(c + Offset(-.45 * u, -.24 * u), c + Offset(.45 * u, .24 * u)));
+
+  Paint _line(Shader s, double w) => Paint()
+    ..shader = s
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..strokeWidth = w;
+
+  /// Flare: rays burst from a ring round the cover, longer with the sound, a dot beyond every second tip.
+  void _flare(Canvas canvas) {
+    final c = v._c, u = v._u, t = v._t, r = v._artR * 1.12 + u * .027 * _b(1), rays = v.widget.light ? 96 : 144;
+    final ink = _ink(c, u), path = Path(), dots = <Offset>[];
+    for (var i = 0; i < rays; i++) {
+      final a = 2 * math.pi * i / rays, dir = Offset(math.cos(a), math.sin(a)), ii = i * 144 ~/ rays;
+      final vv = _b(((ii % 48) - 24).abs() * 2 % 48);
+      final d = r + u * (.018 + .185 * vv * (.68 + .32 * math.sin(5 * a + t)));
+      path
+        ..moveTo(c.dx + dir.dx * r, c.dy + dir.dy * r)
+        ..lineTo(c.dx + dir.dx * d, c.dy + dir.dy * d);
+      if (i.isEven) dots.add(c + dir * (d + u * .035));
+    }
+    canvas.drawPath(path, _line(ink, math.max(1, u * .005)));
+    canvas.drawPoints(PointMode.points, dots, _line(ink, 2.2));
+    canvas.drawCircle(c, r - u * .021, _line(ink, 1.5));
+  }
+
+  /// Drift: fourteen ribbons of light flowing across the screen, each a little different, the front ones brighter.
+  void _drift(Canvas canvas, Size size) {
+    final c = v._c, u = v._u, t = v._t, bass = _b(1), mid = _b(17), n = v.widget.light ? 60 : 96;
+    for (var j = 0; j < 14; j++) {
+      final k = j / 13, path = Path();
+      for (var i = 0; i <= n; i++) {
+        final x = i / n, a = x * 2 * math.pi;
+        final vv = math.sin(1.65 * a - t * 1.4 + k * 2.5) * (.13 + .12 * bass) + math.sin(3 * a + t - k * 1.8) * (.055 + .07 * mid);
+        final y = c.dy + u * math.sin(math.pi * x) * (vv + .12 * (k - .5));
+        i == 0 ? path.moveTo(0, y) : path.lineTo(x * size.width, y);
+      }
+      canvas.drawPath(path, _line(_ink(c, u, .32 + .68 * k), .7 + k));
+    }
+  }
+
+  /// Bloom: twelve soft rings round the cover whose edges ripple and swell with the music.
+  void _bloom(Canvas canvas) {
+    final c = v._c, u = v._u, t = v._t, bass = _b(1), mid = _b(17), n = v.widget.light ? 80 : 120;
+    for (var j = 0; j < 12; j++) {
+      final k = j / 11, path = Path();
+      for (var i = 0; i <= n; i++) {
+        final a = 2 * math.pi * i / n;
+        final r = u * (.19 + .123 * k + (.048 + .049 * bass) * math.sin(3 * a + t + k * 3) + (.025 + .035 * mid) * math.cos(5 * a - t * 1.3 - k));
+        final p = c + Offset(r * math.cos(a), r * math.sin(a));
+        i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(path..close(), _line(_ink(c, u, .4 + .6 * k), 1 + .65 * k));
+    }
+  }
+
+  /// Echo: 48 bars mirrored about the middle, bass in the centre, each with a small cap above it.
+  void _echo(Canvas canvas, Size size) {
+    final c = v._c, u = v._u, pitch = size.width * .88 / 47, bars = Path(), caps = Path();
+    for (var i = 0; i < 48; i++) {
+      final x = size.width / 2 + (i - 23.5) * pitch, vv = _b((2 * i - 47).abs()), d = u * (.013 + .295 * vv * vv);
+      bars
+        ..moveTo(x, c.dy - d)
+        ..lineTo(x, c.dy + d);
+      caps.addRect(Rect.fromLTWH(x - pitch * .23, c.dy - d - pitch * .85, pitch * .46, 2));
+    }
+    canvas.drawPath(bars, _line(_ink(c, u), pitch * .56));
+    canvas.drawPath(caps, Paint()..shader = _ink(c, u, .6));
   }
 
   @override
@@ -362,39 +496,41 @@ class _Painter extends CustomPainter {
     if (style == VisualizerStyle.off) return;
     final c = v._c, u = v._u, ar = v._artR, b = v._bass, en = v._energy, px = u / 200;
 
-    // Light burst behind the cover.
-    final br = u * (.45 + b * .5), a = .25 + b * .75;
-    canvas.drawCircle(
-      c,
-      br,
-      Paint()
-        ..blendMode = _add
-        ..shader = RadialGradient(
-          colors: [
-            colors[0].withValues(alpha: .8 * a),
-            colors[0].withValues(alpha: .27 * a),
-            colors[0].withValues(alpha: 0),
-          ],
-          stops: const [0, .35, 1],
-        ).createShader(Rect.fromCircle(center: c, radius: br)),
-    );
-    // Drifting dust.
-    final dust = Paint()..blendMode = _add;
-    for (var i = 0; i < (v.widget.light ? 0 : _VisualizerState._dustN); i++) {
-      dust.color = Colors.white.withValues(alpha: ((.15 + en * .35) * v._ds[i]).clamp(0.0, 1.0));
-      canvas.drawCircle(Offset(v._dx[i] * size.width, v._dy[i] * size.height), v._dr[i] * (1 + b) * px * 1.2, dust);
+    if (!lite.contains(style)) {
+      // Light burst behind the cover.
+      final br = u * (.45 + b * .5), a = .25 + b * .75;
+      canvas.drawCircle(
+        c,
+        br,
+        Paint()
+          ..blendMode = _add
+          ..shader = RadialGradient(
+            colors: [
+              colors[0].withValues(alpha: .8 * a),
+              colors[0].withValues(alpha: .27 * a),
+              colors[0].withValues(alpha: 0),
+            ],
+            stops: const [0, .35, 1],
+          ).createShader(Rect.fromCircle(center: c, radius: br)),
+      );
+      // Drifting dust.
+      final dust = Paint()..blendMode = _add;
+      for (var i = 0; i < (v.widget.light ? 0 : _VisualizerState._dustN); i++) {
+        dust.color = Colors.white.withValues(alpha: ((.15 + en * .35) * v._ds[i]).clamp(0.0, 1.0));
+        canvas.drawCircle(Offset(v._dx[i] * size.width, v._dy[i] * size.height), v._dr[i] * (1 + b) * px * 1.2, dust);
+      }
+      // Vignette.
+      canvas.drawRect(
+        Offset.zero & size,
+        Paint()
+          ..shader = RadialGradient(
+            center: Alignment(0, c.dy / size.height * 2 - 1),
+            radius: .95,
+            colors: const [Color(0x00000000), Color(0xB3000000)],
+            stops: const [.45, 1],
+          ).createShader(Offset.zero & size),
+      );
     }
-    // Vignette.
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = RadialGradient(
-          center: Alignment(0, c.dy / size.height * 2 - 1),
-          radius: .95,
-          colors: const [Color(0x00000000), Color(0xB3000000)],
-          stops: const [.45, 1],
-        ).createShader(Offset.zero & size),
-    );
 
     switch (style) {
       case VisualizerStyle.glow:
@@ -501,6 +637,14 @@ class _Painter extends CustomPainter {
           dot.color = Color.lerp(colors[0], colors[1], v._pBand[i] / 31)!.withValues(alpha: fade * (0.35 + lv * 0.65));
           canvas.drawCircle(c + Offset(math.cos(v._pAngle[i]), math.sin(v._pAngle[i])) * d * half, v._pSize[i] * (1 + lv * 1.4) * px, dot);
         }
+      case VisualizerStyle.flare:
+        _flare(canvas);
+      case VisualizerStyle.drift:
+        _drift(canvas, size);
+      case VisualizerStyle.bloom:
+        _bloom(canvas);
+      case VisualizerStyle.echo:
+        _echo(canvas, size);
       case VisualizerStyle.off:
         break;
     }

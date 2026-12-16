@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,6 +21,19 @@ class SettingsList extends StatelessWidget {
   final AppStore store;
   final PlaybackEngine? engine; // for the developer tools that read the engine
   final double bottomPadding;
+
+  Future<void> _pickMusicPicture(BuildContext context) async {
+    final files = await FilePicker.pickFiles(dialogTitle: 'Choose a background picture', type: FileType.image);
+    final src = files.isEmpty ? null : files.first.xFile.path;
+    if (src == null) return;
+    final dot = src.lastIndexOf('.');
+    final dest =
+        '${await Device.filesDir()}${Platform.pathSeparator}music_background_${DateTime.now().millisecondsSinceEpoch}${dot < 0 ? '.jpg' : src.substring(dot)}';
+    await File(src).copy(dest);
+    final old = store.get(S.musicBackdropPicture);
+    store.set(S.musicBackdropPicture, dest);
+    if (old.isNotEmpty) File(old).delete().ignore(); // only our own earlier copy, never the user's file
+  }
 
   Future<void> _showExits(BuildContext context) async {
     final exits = await Device.lastExits();
@@ -390,6 +406,31 @@ class SettingsList extends StatelessWidget {
             options: [for (final e in visualizerNames.entries) (e.key, e.value)],
             onChanged: (v) => store.set(S.visualizer, v),
           ),
+          ChoiceRow<CoverShape>(
+            label: 'Cover shape',
+            detail: 'The picture in the middle of Now playing',
+            value: store.get(S.coverShape),
+            options: [for (final e in coverShapeNames.entries) (e.key, e.value)],
+            onChanged: (v) => store.set(S.coverShape, v),
+          ),
+          ChoiceRow<MusicBackdrop>(
+            label: 'Song background',
+            detail: 'Behind the visualizer in Now playing',
+            value: store.get(S.musicBackdrop),
+            options: [for (final e in musicBackdropNames.entries) (e.key, e.value)],
+            onChanged: (v) => store.set(S.musicBackdrop, v),
+          ),
+          if (store.get(S.musicBackdrop) == MusicBackdrop.picture)
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('Choose a picture'),
+              subtitle: Text(
+                store.get(S.musicBackdropPicture).isEmpty
+                    ? 'None chosen yet: the blurred cover shows instead'
+                    : 'A copy is kept inside ShowBo; your original is not touched',
+              ),
+              onTap: () => _pickMusicPicture(context),
+            ),
           SwitchListTile(
             title: const Text('Use my accent colour'),
             subtitle: const Text('Paint every visualizer in your accent colour instead of its own'),
@@ -494,6 +535,17 @@ class SettingsList extends StatelessWidget {
                       'SuBHo',
                       style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, color: t.colorScheme.primary),
                     ),
+                    const SizedBox(height: Tokens.gap),
+                    ActionChip(
+                      avatar: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text('Instagram · @subho.dev_86'),
+                      onPressed: () async {
+                        // The only thing here that leaves the app: your browser opens the page, ShowBo sends nothing.
+                        if (!await Device.openUrl('https://www.instagram.com/subho.dev_86/') && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No browser found to open the link.')));
+                        }
+                      },
+                    ),
                   ],
                 ),
               ),
@@ -585,13 +637,64 @@ class SettingsList extends StatelessWidget {
     );
   }
 
-  /// Phone: one long list. Large screen: sections down the left, the chosen section on the right.
+  /// Phone: collapsible sections. Large screen: sections down the left, the chosen section on the right.
   Widget _layout(BuildContext context, List<Widget> children) => isWide(context)
       ? _SectionedSettings(bottomPadding: bottomPadding, children: children)
-      : ListView(
-          padding: EdgeInsets.only(bottom: bottomPadding),
-          children: children,
-        );
+      : CollapsibleSettings(bottomPadding: bottomPadding, children: children);
+}
+
+/// Phone: each section is a header that folds its rows away. Opened, a section shows exactly the rows it always had.
+/// Which sections are open is kept while the app runs, so changing a setting doesn't fold the list shut.
+class CollapsibleSettings extends StatefulWidget {
+  const CollapsibleSettings({super.key, required this.children, this.bottomPadding = 0});
+  final List<Widget> children;
+  final double bottomPadding;
+  @visibleForTesting
+  static final openSections = <String>{};
+  @override
+  State<CollapsibleSettings> createState() => _CollapsibleSettingsState();
+}
+
+class _CollapsibleSettingsState extends State<CollapsibleSettings> {
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final sections = <(SectionHeader, List<Widget>)>[];
+    for (final w in widget.children) {
+      if (w is SectionHeader) {
+        sections.add((w, []));
+      } else if (sections.isNotEmpty) {
+        sections.last.$2.add(w);
+      }
+    }
+    return ListView(
+      padding: EdgeInsets.only(bottom: widget.bottomPadding),
+      children: [
+        for (final (h, rows) in sections) ...[
+          InkWell(
+            onTap: () => setState(
+              () => CollapsibleSettings.openSections.contains(h.text)
+                  ? CollapsibleSettings.openSections.remove(h.text)
+                  : CollapsibleSettings.openSections.add(h.text),
+            ),
+            child: Row(
+              children: [
+                Expanded(child: h),
+                Padding(
+                  padding: const EdgeInsets.only(right: Tokens.pad * 2),
+                  child: Icon(
+                    CollapsibleSettings.openSections.contains(h.text) ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (CollapsibleSettings.openSections.contains(h.text)) ...rows,
+        ],
+      ],
+    );
+  }
 }
 
 class _SectionedSettings extends StatefulWidget {

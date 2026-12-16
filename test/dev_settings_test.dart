@@ -144,11 +144,19 @@ Future<void> _settings(WidgetTester tester, AppStore store, {PlaybackEngine? eng
   await tester.pump(const Duration(milliseconds: 300));
 }
 
+Future<void> _openSection(WidgetTester tester, String header) async {
+  await tester.scrollUntilVisible(find.text(header), 300, scrollable: find.byType(Scrollable).first);
+  await tester.tap(find.text(header));
+  await tester.pump();
+}
+
 Future<void> _toVersion(WidgetTester tester) async {
+  await _openSection(tester, 'ABOUT');
   await tester.scrollUntilVisible(find.textContaining('Video Player ·'), 400, scrollable: find.byType(Scrollable).first);
 }
 
 void main() {
+  setUp(CollapsibleSettings.openSections.clear);
   group('settings backup', () {
     test('copy then paste restores every setting and the presets, and only those', () {
       final a = AppStore.memory()
@@ -232,6 +240,7 @@ void main() {
   testWidgets('the developer rows change the settings, and Hide puts them away', (tester) async {
     final store = AppStore.memory()..set(S.devMode, true);
     await _settings(tester, store, engine: _Engine());
+    await _openSection(tester, 'DEVELOPER');
     Future<void> see(Finder f) => tester.scrollUntilVisible(f, 300, scrollable: find.byType(Scrollable).first);
     await see(find.text('Software'));
     await tester.tap(find.text('Software'));

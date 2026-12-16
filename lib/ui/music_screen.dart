@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -18,10 +20,12 @@ import 'widgets.dart';
 
 /// Cover art, or a branded placeholder when the file has none.
 class Art extends StatelessWidget {
-  const Art({super.key, required this.song, required this.size, this.circle = false});
+  const Art({super.key, required this.song, required this.size, this.circle = false, this.iconAlignment = Alignment.center, this.iconScale = .42});
   final SongItem song;
   final double size;
   final bool circle;
+  final Alignment iconAlignment; // where the song icon sits when the song has no cover
+  final double iconScale;
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -47,7 +51,10 @@ class Art extends StatelessWidget {
                       end: Alignment.bottomRight,
                     ),
                   ),
-                  child: Icon(Icons.music_note_rounded, color: cs.onSurface, size: size * 0.42),
+                  child: Align(
+                    alignment: iconAlignment,
+                    child: Icon(Icons.music_note_rounded, color: cs.onSurface, size: size * iconScale),
+                  ),
                 ),
         ),
       ),
@@ -378,7 +385,7 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
       final cs = Theme.of(context).colorScheme, st = ShowBoStyle.of(context);
       final style = store.get(S.visualizer);
       final repeat = store.get(S.repeat);
-      final colors = visualizerColors(style, cs.primary, useAccent: store.get(S.visualizerAccent));
+      final colors = visualizerColors(style, cs.primary, useAccent: store.get(S.visualizerAccent) || store.get(S.musicBackdrop) == MusicBackdrop.black);
       return Scaffold(
         extendBodyBehindAppBar: true,
         appBar: AppBar(
@@ -420,8 +427,31 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
                 style: style,
                 intensity: store.get(S.visualizerIntensity),
                 colors: colors,
-                background: _Backdrop(song: song, colors: colors),
-                cover: (d) => Art(song: song, size: d, circle: true),
+                background: MusicBackdropView(
+                  song: song,
+                  colors: colors,
+                  mode: store.get(S.musicBackdrop),
+                  asset: visualizerScenes[style],
+                  picture: store.get(S.musicBackdropPicture),
+                  light: store.get(S.lightEffects),
+                  plain: cs.surface,
+                  theme: st.glow
+                      ? BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Tokens.backdropColours(st.backdrop).$1, Tokens.backdropColours(st.backdrop).$2],
+                          ),
+                        )
+                      : BoxDecoration(color: st.page),
+                ),
+                cover: (d) => CoverArt(song: song, size: d, shape: store.get(S.coverShape), spinning: e.playing && st.animate),
+                dim: switch (store.get(S.musicBackdrop)) {
+                  MusicBackdrop.cover || MusicBackdrop.blurred || MusicBackdrop.picture => .4,
+                  MusicBackdrop.animated => .25,
+                  _ => 0,
+                },
+                roundCover: const [CoverShape.circle, CoverShape.cd].contains(store.get(S.coverShape)),
                 centerY: 0.36,
                 showCover: !_lyrics,
                 light: store.get(S.lightEffects),
@@ -519,20 +549,299 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
   );
 }
 
-/// The song's cover, drawn tiny and stretched: a soft, cheap blur behind the visualizer.
-class _Backdrop extends StatelessWidget {
-  const _Backdrop({required this.song, required this.colors});
+/// The now-playing cover in the shape the user chose. The CD turns while the music plays.
+class CoverArt extends StatelessWidget {
+  const CoverArt({super.key, required this.song, required this.size, required this.shape, this.spinning = false});
+  final SongItem song;
+  final double size;
+  final CoverShape shape;
+  final bool spinning;
+  @override
+  Widget build(BuildContext context) => switch (shape) {
+    CoverShape.circle => Art(song: song, size: size, circle: true),
+    CoverShape.rounded => ClipRRect(
+      borderRadius: BorderRadius.circular(size * .22),
+      child: Art(song: song, size: size),
+    ),
+    CoverShape.cd => _Spinner(
+      spinning: spinning,
+      child: SizedBox.square(
+        dimension: size,
+        child: ClipPath(
+          clipper: const _CdClipper(),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Without a cover the song icon sits on the printed face, above the hub.
+              Art(song: song, size: size, iconAlignment: const Alignment(0, -.55), iconScale: .26),
+              const CustomPaint(painter: _CdPainter()),
+            ],
+          ),
+        ),
+      ),
+    ),
+  };
+}
+
+/// Turns its child once every few seconds while [spinning]; paused, it stays where it stopped.
+class _Spinner extends StatefulWidget {
+  const _Spinner({required this.child, required this.spinning});
+  final Widget child;
+  final bool spinning;
+  @override
+  State<_Spinner> createState() => _SpinnerState();
+}
+
+class _SpinnerState extends State<_Spinner> with SingleTickerProviderStateMixin {
+  late final _c = AnimationController(vsync: this, duration: const Duration(seconds: 6));
+  @override
+  void initState() {
+    super.initState();
+    if (widget.spinning) _c.repeat();
+  }
+
+  @override
+  void didUpdateWidget(_Spinner old) {
+    super.didUpdateWidget(old);
+    if (widget.spinning && !_c.isAnimating) _c.repeat();
+    if (!widget.spinning && _c.isAnimating) _c.stop();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RotationTransition(
+    turns: _c,
+    child: RepaintBoundary(child: widget.child),
+  );
+}
+
+/// A disc with the spindle hole cut out of the middle.
+class _CdClipper extends CustomClipper<Path> {
+  const _CdClipper();
+  @override
+  Path getClip(Size s) => Path.combine(
+    PathOperation.difference,
+    Path()..addOval(Offset.zero & s),
+    Path()..addOval(Rect.fromCircle(center: s.center(Offset.zero), radius: s.width * .045)),
+  );
+  @override
+  bool shouldReclip(_CdClipper old) => false;
+}
+
+/// The shine of a compact disc over its printed cover: a rainbow sweep, a clear hub ring and a bright rim.
+class _CdPainter extends CustomPainter {
+  const _CdPainter();
+  @override
+  void paint(Canvas canvas, Size s) {
+    final c = s.center(Offset.zero), r = s.width / 2, rect = Rect.fromCircle(center: c, radius: r);
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..shader = const SweepGradient(
+          colors: [Color(0x33FF4D6D), Color(0x33FFD93D), Color(0x336BFF7A), Color(0x334DD8FF), Color(0x339B6BFF), Color(0x33FF4D6D)],
+        ).createShader(rect),
+    );
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..shader = const SweepGradient(
+          colors: [Color(0x00FFFFFF), Color(0x55FFFFFF), Color(0x00FFFFFF), Color(0x00FFFFFF), Color(0x55FFFFFF), Color(0x00FFFFFF)],
+          stops: [0, .1, .2, .5, .6, .7],
+        ).createShader(rect),
+    );
+    canvas.drawCircle(c, r * .3, Paint()..color = const Color(0x66E8E8F0));
+    canvas.drawCircle(
+      c,
+      r * .3,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = r * .02
+        ..color = const Color(0x99FFFFFF),
+    );
+    canvas.drawCircle(
+      c,
+      r * .985,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = r * .03
+        ..color = const Color(0x66FFFFFF),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CdPainter old) => false;
+}
+
+/// What sits behind the visualizer: the cover photo (clean, at the screen's width, fading into a blurred copy), the cover
+/// heavily blurred, slowly drifting colour, the visualizer's colours, the app's dark background, nothing, or a picture the user chose.
+class MusicBackdropView extends StatelessWidget {
+  const MusicBackdropView({
+    super.key,
+    required this.song,
+    required this.colors,
+    required this.mode,
+    required this.picture,
+    required this.light,
+    required this.theme,
+    required this.plain,
+    this.asset,
+  });
+  final String? asset; // the picture that goes with the visualizer style, if it has one
   final SongItem song;
   final List<Color> colors;
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
-    future: Device.art(song.id, song.uri),
-    builder: (_, s) => s.data != null
-        ? Image.memory(s.data!, cacheWidth: 32, fit: BoxFit.cover, filterQuality: FilterQuality.high, gaplessPlayback: true)
-        : DecoratedBox(
-            decoration: BoxDecoration(gradient: RadialGradient(colors: [colors[1], colors[2]], radius: 1.1)),
+  final MusicBackdrop mode;
+  final String picture;
+  final bool light; // slower phones: no blur filter, a still background
+  final Decoration theme;
+  final Color plain;
+
+  Widget get _colours => DecoratedBox(
+    decoration: BoxDecoration(gradient: RadialGradient(colors: [colors[1], colors[2]], radius: 1.1)),
+  );
+
+  Widget _data(Widget Function(Uint8List data) build) =>
+      FutureBuilder<Uint8List?>(future: Device.art(song.id, song.uri), builder: (_, s) => s.data == null ? _colours : build(s.data!));
+
+  Widget _image(Uint8List data, {int? cacheWidth}) =>
+      Image.memory(data, cacheWidth: cacheWidth, fit: BoxFit.cover, filterQuality: FilterQuality.high, gaplessPlayback: true);
+
+  Widget _blurred(double sigma) => _data(
+    (data) => light
+        ? _image(data, cacheWidth: 64)
+        : ImageFiltered(
+            imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.mirror),
+            child: _image(data, cacheWidth: 160),
           ),
   );
+
+  /// The cover shown whole at the screen's width (never zoomed to fill a tall screen, which made it look soft), its edges
+  /// fading into a blurred copy that fills the rest.
+  Widget get _photo => _data(
+    (data) => LayoutBuilder(
+      builder: (_, c) {
+        final side = math.min(c.maxWidth, c.maxHeight);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            _blurred(28),
+            Align(
+              alignment: const Alignment(0, -.3),
+              child: SizedBox.square(
+                dimension: side,
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (r) => const RadialGradient(colors: [Colors.white, Colors.white, Colors.transparent], stops: [0, .7, 1]).createShader(r),
+                  child: _image(data),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: switch (mode) {
+      MusicBackdrop.glow =>
+        asset == null || light
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(center: const Alignment(0, -.28), radius: .8, colors: [colors[2], const Color(0xFF08090F)]),
+                ),
+              )
+            : Image.asset(asset!, fit: BoxFit.cover, gaplessPlayback: true),
+      MusicBackdrop.black => const ColoredBox(color: Colors.black),
+      MusicBackdrop.cover => _photo,
+      MusicBackdrop.blurred => _blurred(28),
+      MusicBackdrop.animated => _Drift(colors: colors, still: light),
+      MusicBackdrop.colours => _colours,
+      MusicBackdrop.theme => DecoratedBox(decoration: theme),
+      MusicBackdrop.none => ColoredBox(color: plain),
+      MusicBackdrop.picture =>
+        picture.isEmpty || !File(picture).existsSync()
+            ? _photo
+            : Image.file(File(picture), cacheWidth: 1080, fit: BoxFit.cover, errorBuilder: (_, _, _) => _photo),
+    },
+  );
+}
+
+/// Soft coloured lights and a few slow bubbles drifting on loops a minute long.
+class _Drift extends StatefulWidget {
+  const _Drift({required this.colors, required this.still});
+  final List<Color> colors;
+  final bool still;
+  @override
+  State<_Drift> createState() => _DriftState();
+}
+
+class _DriftState extends State<_Drift> with SingleTickerProviderStateMixin {
+  late final _c = AnimationController(vsync: this, duration: const Duration(seconds: 60));
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.still) _c.repeat();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(painter: _DriftPainter(widget.colors, _c), size: Size.infinite),
+  );
+}
+
+class _DriftPainter extends CustomPainter {
+  _DriftPainter(this.colors, this.t) : super(repaint: t);
+  final List<Color> colors;
+  final Animation<double> t;
+  @override
+  void paint(Canvas canvas, Size s) {
+    canvas.drawRect(Offset.zero & s, Paint()..color = colors[2]);
+    final short = math.min(s.width, s.height), tau = 2 * math.pi, v = t.value;
+    final lights = [colors[0], colors[1], colors[3]];
+    for (var i = 0; i < 6; i++) {
+      final x = .5 + .38 * math.sin(tau * (v * (1 + i % 2) + i / 6));
+      final y = .5 + .38 * math.cos(tau * (v * (1 + (i + 1) % 2) + i / 5));
+      final r = short * (.4 + .1 * (i % 3));
+      final c = Offset(x * s.width, y * s.height);
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..shader = RadialGradient(
+            colors: [lights[i % 3].withValues(alpha: .8), lights[i % 3].withValues(alpha: .35), lights[i % 3].withValues(alpha: 0)],
+            stops: const [0, .45, 1],
+          ).createShader(Rect.fromCircle(center: c, radius: r)),
+      );
+    }
+    final bubble = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    for (var i = 0; i < 12; i++) {
+      final f = (v * (1 + i % 3) + i / 12) % 1;
+      final x = (.08 + (i * 0.37) % .84 + .03 * math.sin(tau * (f * 2 + i))) * s.width;
+      final y = (1.05 - f * 1.1) * s.height;
+      bubble.color = Colors.white.withValues(alpha: .4 * math.sin(math.pi * f));
+      canvas.drawCircle(Offset(x, y), short * (.012 + .01 * (i % 4)), bubble);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DriftPainter old) => old.colors[0] != colors[0];
 }
 
 /// Synced lyrics follow the song line by line (tap a line to jump there); plain lyrics scroll.
