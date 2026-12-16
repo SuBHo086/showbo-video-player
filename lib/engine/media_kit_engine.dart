@@ -325,6 +325,12 @@ class MediaKitEngine extends PlaybackEngine {
     _set(() => _muted = on);
   }
 
+  @override
+  Future<void> setGain(double gain) async {
+    await _np.setProperty('volume-max', '200');
+    await _np.setProperty('volume', (gain.clamp(1.0, 2.0) * 100).toStringAsFixed(0));
+  }
+
   bool _frameMode = false;
   @override
   Future<void> setFrameMode(bool on) async {

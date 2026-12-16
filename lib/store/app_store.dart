@@ -119,6 +119,7 @@ abstract final class S {
   static const autoHide = IntSetting('autoHide', 3, 0, 10); // seconds, 0 = never
   static const motion = EnumSetting('motion', Motion.smooth, Motion.values);
   static const sideSliders = BoolSetting('sideSliders', true);
+  static const volumeBoost = BoolSetting('volumeBoost', false);
   static const timeDisplay = EnumSetting('timeDisplay', TimeDisplay.total, TimeDisplay.values);
   static const skipAnimation = EnumSetting('skipAnimation', SkipAnimation.ripple, SkipAnimation.values);
 
@@ -207,6 +208,7 @@ abstract final class S {
     autoHide,
     motion,
     sideSliders,
+    volumeBoost,
     timeDisplay,
     skipAnimation,
     resume,
@@ -279,6 +281,7 @@ abstract final class S {
     autoHide,
     motion,
     sideSliders,
+    volumeBoost,
     timeDisplay,
     skipAnimation,
   ];

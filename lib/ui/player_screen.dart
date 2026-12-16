@@ -110,6 +110,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _musicButtons = Device.mediaHandler;
       Device.mediaHandler = _onMediaButton;
     }
+    e.setGain(1); // the boost starts again from normal with every video
     Device.volume().then((v) {
       if (mounted) setState(() => _volume = v);
     });
@@ -570,7 +571,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _skipBy(key == LogicalKeyboardKey.arrowRight);
     } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
       _setVolume(_volume + (key == LogicalKeyboardKey.arrowUp ? .05 : -.05));
-      _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume);
+      _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume);
     } else if (k is KeyDownEvent && (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.f11)) {
       _toggleFullscreen();
     } else if (k is KeyDownEvent && key == LogicalKeyboardKey.escape) {
@@ -677,13 +678,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (!_ui || _drag != null) return;
     Device.volume().then((v) {
       // The phone's volume moves in steps; ours is finer, so only a real change (a button press) moves the bar.
-      if (mounted && (v - _volume).abs() > 0.05) setState(() => _volume = v);
+      if (mounted && (v - math.min(_volume, 1)).abs() > 0.05) setState(() => _volume = v);
     });
   }
 
+  /// 1 is the device's full volume; with 'Volume up to 200%' on, the bar goes on to 2.
+  double get _maxVolume => store.get(S.volumeBoost) ? 2.0 : 1.0;
+
   void _setVolume(double v) {
-    _volume = v.clamp(0.0, 1.0);
-    Device.setVolume(_volume);
+    _volume = v.clamp(0.0, _maxVolume);
+    Device.setVolume(math.min(_volume, 1));
+    e.setGain(math.max(_volume, 1));
     setState(() {});
   }
 
@@ -741,7 +746,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _showHint(Icons.light_mode_rounded, '${(_brightness * 100).round()}%', _brightness);
       case _Drag.volume:
         _setVolume(_volume - d.delta.dy / (size.height * 0.7));
-        _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume);
+        _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume);
       case null:
         break;
     }
@@ -923,7 +928,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               _zoomBy(math.exp(-s.scrollDelta.dy / 500)); // Ctrl + wheel zooms the picture
             } else if (s is PointerScrollEvent) {
               _setVolume(_volume - s.scrollDelta.dy / 1000);
-              _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume);
+              _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume);
             }
           },
           child: Scaffold(
@@ -1114,9 +1119,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final volume = _SideSlider(
       icon: _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
       label: 'Volume',
-      value: _volume,
+      value: _volume / _maxVolume,
       onChanged: (v) {
-        _setVolume(v);
+        _setVolume(v * _maxVolume);
         _poke();
       },
     );

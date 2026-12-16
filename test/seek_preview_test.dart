@@ -115,6 +115,9 @@ class _FullEngine extends _Engine {
   Future<void> setSound(SoundSettings sound) async {}
   @override
   Future<void> setRate(double rate) async {}
+
+  @override
+  Future<void> setGain(double gain) async {}
   @override
   Future<void> setFrameMode(bool on) async {}
   @override

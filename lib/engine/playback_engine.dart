@@ -156,6 +156,9 @@ abstract class PlaybackEngine extends ChangeNotifier {
   Future<void> setSubtitleDelay(Duration d);
 
   bool get muted;
+
+  /// Loudness on top of the phone's or computer's own volume: 1 is normal, up to 2 (200%). Cleared back to 1 for each video.
+  Future<void> setGain(double gain);
   Future<void> setMuted(bool on);
 
   /// Enlarges the picture by [zoom] (1 = normal) around its centre moved by [pan] (fractions of the picture, -0.5…0.5).

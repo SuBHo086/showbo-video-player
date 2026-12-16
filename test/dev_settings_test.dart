@@ -88,6 +88,9 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
   Future<void> setSound(SoundSettings sound) async {}
   @override
   Future<void> setRate(double rate) async {}
+
+  @override
+  Future<void> setGain(double gain) async {}
   @override
   Future<void> close() async {}
   int scrubs = 0;

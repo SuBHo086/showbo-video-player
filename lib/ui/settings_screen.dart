@@ -303,6 +303,11 @@ class SettingsList extends StatelessWidget {
             onChanged: (v) => store.set(S.timeDisplay, v),
           ),
           toggle(S.sideSliders, 'Volume & brightness sliders', 'Shown at the screen edges with the controls'),
+          toggle(
+            S.volumeBoost,
+            'Volume up to 200%',
+            'Lets the volume go past the maximum for quiet videos. Loud sound can distort and hurt your ears, so turn it up slowly.',
+          ),
           ChoiceRow<SkipAnimation>(
             label: 'Skip animation',
             value: store.get(S.skipAnimation),
