@@ -131,7 +131,7 @@ abstract final class S {
   static const devSpareFrames = IntSetting('devSpareFrames', 0, 0, 8); // 0 = the engine's own number
   static const devVerboseLog = BoolSetting('devVerboseLog', false); // read when the app starts
 
-  static const defaultSpeed = NumSetting('defaultSpeed', 1, 0.5, 2);
+  static const defaultSpeed = NumSetting('defaultSpeed', 1, 0.25, 4);
   static const holdSpeed = NumSetting('holdSpeed', 2, 1.25, 4); // playing speed while the right side of the screen is held
   static const askDeleteWhenDone = BoolSetting('askDeleteWhenDone', false);
 

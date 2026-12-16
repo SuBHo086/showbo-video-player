@@ -9,6 +9,7 @@ import 'equalizer_sheet.dart';
 import 'visualizer.dart';
 import '../version.dart';
 import 'tokens.dart';
+import 'speed_sheet.dart';
 import 'widgets.dart';
 
 /// Every option, the same on every platform. Changes apply immediately and are saved on the device.
@@ -317,17 +318,25 @@ class SettingsList extends StatelessWidget {
             options: const [(5, '5 s'), (10, '10 s'), (15, '15 s'), (30, '30 s'), (60, '60 s')],
             onChanged: (v) => store.set(S.skipSeconds, v),
           ),
-          ChoiceRow<double>(
+          SliderRow(
             label: 'Starting speed',
             value: store.get(S.defaultSpeed),
-            options: const [(0.75, '0.75×'), (1.0, '1×'), (1.25, '1.25×'), (1.5, '1.5×'), (2.0, '2×')],
-            onChanged: (v) => store.set(S.defaultSpeed, v),
+            min: minSpeed,
+            max: maxSpeed,
+            divisions: 75,
+            fallback: 1,
+            format: formatSpeed,
+            onChanged: (v) => store.set(S.defaultSpeed, roundSpeed(v)),
           ),
-          ChoiceRow<double>(
+          SliderRow(
             label: 'Speed while holding',
             value: store.get(S.holdSpeed),
-            options: const [(1.5, '1.5×'), (2.0, '2×'), (3.0, '3×'), (4.0, '4×')],
-            onChanged: (v) => store.set(S.holdSpeed, v),
+            min: 1.25,
+            max: maxSpeed,
+            divisions: 55,
+            fallback: 2,
+            format: formatSpeed,
+            onChanged: (v) => store.set(S.holdSpeed, roundSpeed(v)),
           ),
           toggle(S.askDeleteWhenDone, 'Offer to delete a video when it ends', 'Asks every time; nothing is deleted without your OK'),
 

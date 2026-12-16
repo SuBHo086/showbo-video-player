@@ -494,6 +494,33 @@ Future<bool> confirm(BuildContext context, String title, String body, String act
 /// Computer or tablet: room for a sidebar, grids and side panels.
 bool isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= Tokens.wide;
 
+/// A small card docked at the right edge over the picture (large screens and phones in landscape); the picture stays in view.
+Future<T?> showSideCard<T>(BuildContext context, WidgetBuilder builder, {double width = 240}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close',
+    barrierColor: Colors.transparent,
+    transitionDuration: ShowBoStyle.of(context).fade,
+    pageBuilder: (ctx, _, _) => SafeArea(
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: Padding(
+          padding: const EdgeInsets.only(right: Tokens.pad, top: Tokens.pad, bottom: Tokens.pad * 6),
+          child: Material(
+            elevation: 8,
+            color: Theme.of(ctx).colorScheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(ShowBoStyle.of(ctx).radius),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(width: width, child: builder(ctx)),
+          ),
+        ),
+      ),
+    ),
+    transitionBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+  );
+}
+
 /// Options and lists: a sheet from the bottom on a phone, a panel from the right on a large screen.
 Future<T?> showPanel<T>(BuildContext context, WidgetBuilder builder) {
   if (!isWide(context)) {

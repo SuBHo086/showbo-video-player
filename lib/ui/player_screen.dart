@@ -15,11 +15,10 @@ import '../store/app_store.dart';
 import 'format.dart';
 import 'equalizer_sheet.dart';
 import 'library_screen.dart' show deleteVideos, Thumb;
+import 'speed_sheet.dart';
 import 'stats_overlay.dart';
 import 'tokens.dart';
 import 'widgets.dart';
-
-const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 enum _Drag { seek, brightness, volume, pan }
 
@@ -619,10 +618,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     setState(() => _skip = _SkipEvent(forward, chain ? _skip!.total + step : step, (_skip?.tick ?? 0) + 1));
   }
 
-  Future<void> _openSheet(WidgetBuilder builder) async {
+  Future<void> _openSheet(WidgetBuilder builder, {bool card = false}) async {
     _sheet = true;
     _hide?.cancel();
-    await showPanel<void>(context, builder); // a side panel on large screens, so the picture stays in view
+    // A side panel on large screens, so the picture stays in view; the speed card sits at the side on large screens and in landscape.
+    await (card ? showSideCard<void>(context, builder) : showPanel<void>(context, builder));
     _sheet = false;
     if (mounted) _poke();
   }
@@ -652,20 +652,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
   );
   void _tuning() => _openSheet((_) => _TuningSheet(engine: e, store: store, apply: _applyTuning));
 
-  void _speed() => _openSheet(
-    (_) => ListenableBuilder(
-      listenable: e,
-      builder: (ctx, _) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const SectionHeader('Playback speed', icon: Icons.speed_rounded),
-            for (final s in _speeds) RadioRow(s == 1 ? 'Normal' : '$s×', e.rate == s, () => e.setRate(s)),
-          ],
-        ),
+  void _speed() {
+    final landscape = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final card = isWide(context) || landscape;
+    // The next panel opens after this one has closed, so the controls' hide timer isn't reset in between.
+    void then(BuildContext ctx, VoidCallback next) {
+      Navigator.pop(ctx);
+      WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? next() : null);
+    }
+
+    _openSheet(
+      (ctx) => SpeedSheet(
+        engine: e,
+        showOptions: !(landscape && !isWide(context)),
+        onClose: () => Navigator.pop(ctx),
+        onPicture: () => then(ctx, _tuning),
+        onTracks: () => then(ctx, _tracks),
       ),
-    ),
-  );
+      card: card,
+    );
+  }
 
   void _followVolume() {
     if (!_ui || _drag != null) return;
@@ -832,7 +838,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             _poke();
           },
         ),
-        _SpeedChip(rate: e.rate, onTap: _speed),
+        _SpeedButton(rate: e.rate, onTap: _speed),
         _Btn(
           icon: Icons.aspect_ratio_rounded,
           label: 'Screen fit',
@@ -1003,7 +1009,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                         children: [
                                           const Icon(Icons.fast_forward_rounded, size: 20),
                                           const SizedBox(width: Tokens.gap),
-                                          Text('${store.get(S.holdSpeed)}×'.replaceAll('.0×', '×')),
+                                          Text(formatSpeed(store.get(S.holdSpeed))),
                                         ],
                                       ),
                                     ),
@@ -1287,19 +1293,45 @@ class _SideSlider extends StatelessWidget {
   }
 }
 
-class _SpeedChip extends StatelessWidget {
-  const _SpeedChip({required this.rate, required this.onTap});
+/// The speed button: a gauge icon, with the speed in a small badge when it isn't normal.
+class _SpeedButton extends StatelessWidget {
+  const _SpeedButton({required this.rate, required this.onTap});
   final double rate;
   final VoidCallback onTap;
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 48,
-    child: TextButton(
-      onPressed: onTap,
-      style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.onSurface, minimumSize: const Size(48, 48)),
-      child: Semantics(label: 'Playback speed', child: Text('${rate == rate.roundToDouble() ? rate.toInt() : rate}×')),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final normal = (rate * 100).round() == 100;
+    return Semantics(
+      label: 'Playback speed ${formatSpeed(rate)}',
+      button: true,
+      child: Tooltip(
+        message: 'Playback speed',
+        child: InkResponse(
+          onTap: onTap,
+          radius: 24,
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                const Icon(Icons.speed_rounded),
+                if (!normal)
+                  Positioned(
+                    right: 2,
+                    bottom: 6,
+                    child: Text(
+                      formatSpeed(rate).replaceAll('×', ''),
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.primary),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Video name and the clock time it will end, left of the transport.
