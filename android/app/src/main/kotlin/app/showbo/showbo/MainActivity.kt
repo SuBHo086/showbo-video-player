@@ -218,6 +218,10 @@ class MainActivity : FlutterActivity() {
         MediaService.listener = null
         MediaService.stop(this) // the app is closed: nothing is left to play
         super.onDestroy()
+        // Destroying the screen destroys the Flutter engine but Android keeps this process, and libmpv's player threads keep calling back
+        // into the dead engine: the next "Open with" crashed in libmpv.so. Size and rotation changes don't come here (configChanges),
+        // so a destroyed screen means the app is closed or reclaimed: end the process so every open starts clean.
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

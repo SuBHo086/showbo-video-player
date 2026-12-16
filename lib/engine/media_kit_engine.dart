@@ -19,6 +19,7 @@ class MediaKitEngine extends PlaybackEngine {
     _subs = [
       s.log.listen((l) {
         _log.add('${l.level} ${l.prefix}: ${l.text.trimRight()}');
+        if (l.text.contains('Could not open codec')) _failedKind = l.prefix == 'ad' ? 'audio' : (l.prefix == 'vd' ? 'video' : null);
         if (_log.length > 500) _log.removeFirst();
       }),
       s.playing.listen((v) => _set(() => _playing = v)),
@@ -29,6 +30,8 @@ class MediaKitEngine extends PlaybackEngine {
         _maybeSwitch(v);
       }),
       s.error.listen((v) {
+        if (_retrySoftware(v)) return;
+        v = _explain(v);
         _set(() => _error = v);
         // mpv also reports problems it recovers from (e.g. the hardware decoder declining, then software taking over).
         // If the file is playing a few seconds later, the message was not fatal: let it go.
@@ -76,6 +79,34 @@ class MediaKitEngine extends PlaybackEngine {
   late final _controller = VideoController(_player);
   final _position = ValueNotifier(Duration.zero);
   Timer? _errorTimer;
+  Uri? _openUri;
+  Duration? _openStart;
+  bool _retriedSoft = false;
+  String? _failedKind; // 'video' or 'audio', from mpv's own "Could not open codec" line
+
+  /// A phone's hardware decoder can accept a stream and then fail to start it (10-bit AV1 is a known case). Once per file, try again
+  /// with software decoding before showing anything. Audio failures are not helped by this, so they go straight to the message.
+  bool _retrySoftware(String v) {
+    final uri = _openUri;
+    if (_retriedSoft || uri == null || _decodeMode != DecodeMode.auto || _failedKind == 'audio' || !v.toLowerCase().contains('codec')) return false;
+    _retriedSoft = true;
+    _np.setProperty('hwdec', 'no').then((_) => _player.open(Media(uri.toString(), start: _openStart)));
+    return true;
+  }
+
+  /// "Could not open codec." says nothing useful: name the track and its format when mpv told us which one failed.
+  String _explain(String v) {
+    if (!v.toLowerCase().contains('could not open codec')) return v;
+    final t = _player.state.track;
+    final codec = _failedKind == 'audio' ? t.audio.codec : t.video.codec;
+    final named = codec == null || codec.isEmpty ? '' : ' ($codec)';
+    return switch (_failedKind) {
+      'audio' => 'The sound track$named could not be decoded on this device.',
+      'video' => 'The video$named could not be decoded on this device.',
+      _ => 'A track could not be decoded on this device.',
+    };
+  }
+
   final _picture = <String, int>{};
   String? _af;
 
@@ -246,6 +277,10 @@ class MediaKitEngine extends PlaybackEngine {
       _hasMedia = true;
       _title = title;
       _error = null;
+      _openUri = uri;
+      _openStart = start;
+      _retriedSoft = false;
+      _failedKind = null;
       _secondaryId = null;
       _completed = false;
       _landscape = null;

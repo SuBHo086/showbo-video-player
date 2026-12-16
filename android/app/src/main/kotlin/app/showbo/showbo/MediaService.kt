@@ -117,6 +117,15 @@ class MediaService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         intent?.action?.let { send(it) } // a notification button
+        if (state == null) {
+            // Started but already stopped again (the app closed or a second window opened). Android still requires startForeground()
+            // after startForegroundService(), or the app is killed with ForegroundServiceDidNotStartInTimeException.
+            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+            val n = b.setSmallIcon(R.drawable.ic_notification).setContentTitle("ShowBo").build()
+            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(NOTE_ID, n)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         refresh()
         return START_NOT_STICKY
     }
