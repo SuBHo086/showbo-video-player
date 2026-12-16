@@ -22,7 +22,7 @@ class MediaKitEngine extends PlaybackEngine {
         if (_log.length > 500) _log.removeFirst();
       }),
       s.playing.listen((v) => _set(() => _playing = v)),
-      s.buffering.listen((v) => _set(() => _buffering = v)),
+      s.buffering.listen(_onBuffering),
       s.duration.listen((v) => _set(() => _duration = v)),
       s.position.listen((v) {
         _position.value = v;
@@ -208,6 +208,15 @@ class MediaKitEngine extends PlaybackEngine {
   bool get playing => _playing;
   @override
   bool get buffering => _buffering;
+
+  /// The spinner waits 400 ms: after a skip mpv reports buffering for a split second, which showed as a flash.
+  void _onBuffering(bool v) {
+    _bufferTimer?.cancel();
+    if (!v) return _set(() => _buffering = false);
+    _bufferTimer = Timer(const Duration(milliseconds: 400), () => _set(() => _buffering = true));
+  }
+
+  Timer? _bufferTimer;
   @override
   bool get hasMedia => _hasMedia;
   @override
@@ -529,6 +538,7 @@ class MediaKitEngine extends PlaybackEngine {
     _errorTimer?.cancel();
     _sizeTimer?.cancel();
     _settle?.cancel();
+    _bufferTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
