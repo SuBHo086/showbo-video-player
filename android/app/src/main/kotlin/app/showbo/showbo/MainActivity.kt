@@ -192,6 +192,9 @@ class MainActivity : FlutterActivity() {
         return mapOf("uri" to uri.toString(), "name" to name, "type" to (i.type ?: contentResolver.getType(uri) ?: ""))
     }
 
+    // "Open with" is read by openedFile(); without this Flutter also treats the video's content:// address as an app route (an unknown page), which broke the navigator on every other open.
+    override fun shouldHandleDeeplinking() = false
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val f = openedFile(intent) ?: return
