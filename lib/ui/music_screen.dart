@@ -92,7 +92,7 @@ class _MusicTabState extends State<MusicTab> {
         )
       : Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => Scaffold(
+            builder: (_) => PageScaffold(
               appBar: AppBar(title: Text(title)),
               body: _songList(list),
               bottomNavigationBar: MiniPlayer(music: widget.music),
@@ -437,7 +437,7 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Colors.transparent, Theme.of(context).scaffoldBackgroundColor.withValues(alpha: 0.92)],
+                      colors: [Colors.transparent, (st.glow ? Tokens.backdropColours(st.backdrop).$2 : st.page).withValues(alpha: 0.92)],
                     ),
                   ),
                 ),

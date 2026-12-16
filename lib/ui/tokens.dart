@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../store/app_store.dart';
@@ -11,6 +13,39 @@ abstract final class Tokens {
   static const coral = Color(0xFFF16447);
   static const cream = Color(0xFFFDF4E2);
   static const stage = Color(0xFF000000); // behind the picture, in every theme
+  /// Page backgrounds of the plum dark style: (start colour, end colour, glow colour).
+  static (Color, Color, Color) backdropColours(Backdrop b) => switch (b) {
+    Backdrop.plum || Backdrop.flat => (const Color(0xFF160A15), const Color(0xFF2E1819), coral),
+    Backdrop.sunset => (const Color(0xFF1A0B12), const Color(0xFF3A1B1A), const Color(0xFFFF8A3D)),
+    Backdrop.ocean => (const Color(0xFF06121C), const Color(0xFF0E2D3C), const Color(0xFF3DDBD9)),
+    Backdrop.forest => (const Color(0xFF07140E), const Color(0xFF15321F), const Color(0xFF7BD88F)),
+    Backdrop.violet => (const Color(0xFF100A1E), const Color(0xFF2B1A46), const Color(0xFFC77DFF)),
+    Backdrop.slate => (const Color(0xFF0E1014), const Color(0xFF23282F), const Color(0xFF8AA0C0)),
+  };
+
+  /// The gradient and its glow for [angle] degrees (CSS style: 180 = top to bottom, 90 = left to right).
+  static BoxDecoration backdropDecoration(Backdrop b, double angle, double glow) {
+    final (a, z, g) = backdropColours(b);
+    final r = angle * 3.14159265 / 180, dx = math.sin(r), dy = -math.cos(r);
+    return BoxDecoration(
+      gradient: LinearGradient(begin: Alignment(-dx, -dy), end: Alignment(dx, dy), colors: [a, z]),
+    );
+  }
+
+  static BoxDecoration backdropGlowDecoration(Backdrop b, double angle, double glow) {
+    final r = angle * 3.14159265 / 180;
+    return BoxDecoration(
+      gradient: RadialGradient(
+        center: Alignment(math.sin(r) * 0.8, -math.cos(r) * 1.05),
+        radius: 1.0,
+        colors: [
+          backdropColours(b).$3.withValues(alpha: glow),
+          Colors.transparent,
+        ],
+      ),
+    );
+  }
+
   static const error = Color(0xFFFF6B6B);
 
   /// Accent presets offered before the free colour picker.
@@ -47,7 +82,7 @@ abstract final class Tokens {
     final accent = Color(store.get(S.accent));
     final onAccent = accent.computeLuminance() > 0.45 ? plum : cream;
     final (bg, surface, high, text, text2) = colours(dark ? store.get(S.darkStyle) : null);
-    final style = ShowBoStyle.from(store, surface: high, dark: dark);
+    final style = ShowBoStyle.from(store, surface: high, dark: dark, page: bg, ink: text);
     final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(style.radius));
     return ThemeData(
       useMaterial3: true,
@@ -66,9 +101,9 @@ abstract final class Tokens {
         surfaceContainerHighest: high,
         outline: dark && store.get(S.darkStyle) == DarkStyle.contrast ? text : text2.withValues(alpha: 0.4),
       ),
-      scaffoldBackgroundColor: bg,
+      scaffoldBackgroundColor: style.paintsPage ? Colors.transparent : bg, // the plum style paints its own background: see AppBackdrop
       extensions: [style],
-      appBarTheme: AppBarTheme(backgroundColor: bg, surfaceTintColor: Colors.transparent),
+      appBarTheme: AppBarTheme(backgroundColor: style.paintsPage ? Colors.transparent : bg, surfaceTintColor: Colors.transparent),
       cardTheme: CardThemeData(color: surface, shape: shape, margin: EdgeInsets.zero, elevation: 0),
       dialogTheme: DialogThemeData(shape: shape, backgroundColor: surface),
       bottomSheetTheme: BottomSheetThemeData(
@@ -101,15 +136,38 @@ class _NoTransition extends PageTransitionsBuilder {
 /// The user-customisable part of the design, available to every widget via [ShowBoStyle.of].
 @immutable
 class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
-  const ShowBoStyle({required this.glass, required this.blur, required this.radius, required this.icon, required this.timeline, required this.animate});
+  const ShowBoStyle({
+    required this.glass,
+    required this.blur,
+    required this.radius,
+    required this.icon,
+    required this.timeline,
+    required this.animate,
+    required this.glow,
+    required this.backdrop,
+    required this.angle,
+    required this.glowStrength,
+    required this.doodle,
+    required this.doodleStrength,
+    required this.page,
+    required this.ink,
+  });
 
-  factory ShowBoStyle.from(AppStore s, {required Color surface, required bool dark}) => ShowBoStyle(
+  factory ShowBoStyle.from(AppStore s, {required Color surface, required bool dark, required Color page, required Color ink}) => ShowBoStyle(
     glass: surface.withValues(alpha: s.get(S.glass)),
     blur: s.get(S.blur),
     radius: s.get(S.radius),
     icon: s.get(S.iconSize),
     timeline: s.get(S.timeline),
     animate: s.get(S.motion) == Motion.smooth,
+    glow: dark && s.get(S.darkStyle) == DarkStyle.plum && s.get(S.backdrop) != Backdrop.flat,
+    backdrop: s.get(S.backdrop),
+    angle: s.get(S.backdropAngle),
+    glowStrength: s.get(S.backdropGlow),
+    doodle: s.get(S.doodle),
+    doodleStrength: s.get(S.doodleStrength),
+    page: page,
+    ink: ink,
   );
 
   static ShowBoStyle of(BuildContext context) => Theme.of(context).extension<ShowBoStyle>()!;
@@ -120,6 +178,15 @@ class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
   final double icon;
   final double timeline;
   final bool animate;
+  final bool glow; // the plum dark style with a gradient background (not Flat)
+  final Backdrop backdrop;
+  final double angle, glowStrength;
+  final Doodle doodle;
+  final double doodleStrength;
+  final Color page, ink; // the theme's flat page colour and text colour
+
+  /// Pages are transparent and [AppBackdrop] paints the background.
+  bool get paintsPage => glow || doodle != Doodle.off;
 
   double get playSize => icon * 2.4;
   Duration get fade => animate ? const Duration(milliseconds: 220) : Duration.zero;

@@ -118,6 +118,68 @@ class SettingsList extends StatelessWidget {
             ],
             onChanged: (v) => store.set(S.darkStyle, v),
           ),
+          if (store.get(S.darkStyle) == DarkStyle.plum) ...[
+            PictureChoice<Backdrop>(
+              label: 'Dark background',
+              value: store.get(S.backdrop),
+              options: [
+                for (final b in Backdrop.values)
+                  (
+                    b,
+                    b == Backdrop.flat ? 'Flat' : b.name[0].toUpperCase() + b.name.substring(1),
+                    b == Backdrop.flat
+                        ? themeSketch(DarkStyle.plum)
+                        : Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              DecoratedBox(decoration: Tokens.backdropDecoration(b, store.get(S.backdropAngle), 0)),
+                              DecoratedBox(decoration: Tokens.backdropGlowDecoration(b, store.get(S.backdropAngle), store.get(S.backdropGlow))),
+                            ],
+                          ),
+                  ),
+              ],
+              onChanged: (v) => store.set(S.backdrop, v),
+            ),
+            if (store.get(S.backdrop) != Backdrop.flat) ...[
+              SliderRow(
+                label: 'Gradient angle',
+                value: store.get(S.backdropAngle),
+                min: 0,
+                max: 360,
+                divisions: 24,
+                fallback: 180,
+                format: (v) => '${v.round()}°',
+                onChanged: (v) => store.set(S.backdropAngle, v),
+              ),
+              SliderRow(
+                label: 'Glow',
+                value: store.get(S.backdropGlow),
+                min: 0,
+                max: 0.4,
+                divisions: 20,
+                fallback: 0.16,
+                format: (v) => '${(v / 0.4 * 100).round()}%',
+                onChanged: (v) => store.set(S.backdropGlow, v),
+              ),
+            ],
+          ],
+          ChoiceRow<Doodle>(
+            label: 'Doodles',
+            value: store.get(S.doodle),
+            options: const [(Doodle.off, 'Off'), (Doodle.media, 'Media'), (Doodle.shapes, 'Shapes')],
+            onChanged: (v) => store.set(S.doodle, v),
+          ),
+          if (store.get(S.doodle) != Doodle.off)
+            SliderRow(
+              label: 'Doodle strength',
+              value: store.get(S.doodleStrength),
+              min: 0.02,
+              max: 0.25,
+              divisions: 23,
+              fallback: 0.08,
+              format: (v) => '${(v / 0.25 * 100).round()}%',
+              onChanged: (v) => store.set(S.doodleStrength, v),
+            ),
           const ListTile(title: Text('Accent colour'), subtitle: Text('Buttons, progress, highlights. Pick a preset or any colour.')),
           ColorChooser(value: Color(store.get(S.accent)), presets: Tokens.accents, onChanged: (c) => store.set(S.accent, c.toARGB32())),
           SliderRow(

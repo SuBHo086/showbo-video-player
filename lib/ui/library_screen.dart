@@ -187,7 +187,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         if (didPop) return;
         _tab == 4 ? _go(_beforeSettings) : Device.moveToBack();
       },
-      child: Scaffold(
+      child: PageScaffold(
         extendBody: true,
         appBar: AppBar(
           leading: _tab == 4 ? _settingsBack : null,
@@ -503,7 +503,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         if (_open != null) return setState(() => _open = null);
         backHere ? _go(_beforeSettings) : Device.moveToBack();
       },
-      child: Scaffold(
+      child: PageScaffold(
         body: SafeArea(
           child: Row(
             children: store.get(S.deskSidebarRight) ? [Expanded(child: content), divider, side] : [side, divider, Expanded(child: content)],
@@ -644,7 +644,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         listenable: Listenable.merge([store, lib]),
         builder: (context, _) {
           final list = items();
-          return Scaffold(
+          return PageScaffold(
             appBar: AppBar(title: Text(title)),
             body: VideoList(
               items: list,

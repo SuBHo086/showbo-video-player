@@ -1,7 +1,9 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
+import '../store/app_store.dart';
 import 'tokens.dart';
 
 /// A frosted panel over the picture; opacity, blur and corners follow the user's settings.
@@ -28,6 +30,151 @@ class Glass extends StatelessWidget {
       child: box,
     );
   }
+}
+
+/// The page background of the plum dark style: plum fading to a warm brown with a soft coral glow at the bottom right.
+/// Other themes keep their flat colour, so this only passes the page through.
+class AppBackdrop extends StatelessWidget {
+  const AppBackdrop({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final st = ShowBoStyle.of(context);
+    if (!st.paintsPage) return child;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: st.glow
+                ? DecoratedBox(
+                    decoration: Tokens.backdropDecoration(st.backdrop, st.angle, st.glowStrength),
+                    child: DecoratedBox(decoration: Tokens.backdropGlowDecoration(st.backdrop, st.angle, st.glowStrength)),
+                  )
+                : ColoredBox(color: st.page),
+          ),
+        ),
+        if (st.doodle != Doodle.off)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(painter: DoodlePainter(st.doodle, st.ink.withValues(alpha: st.doodleStrength))),
+              ),
+            ),
+          ),
+        child,
+      ],
+    );
+  }
+}
+
+/// A page: a [Scaffold] on the theme's background (the plum style's gradient, see [AppBackdrop]).
+class PageScaffold extends StatelessWidget {
+  const PageScaffold({super.key, this.appBar, this.body, this.bottomNavigationBar, this.floatingActionButton, this.extendBody = false});
+  final PreferredSizeWidget? appBar;
+  final Widget? body, bottomNavigationBar, floatingActionButton;
+  final bool extendBody;
+  @override
+  Widget build(BuildContext context) => AppBackdrop(
+    child: Scaffold(appBar: appBar, body: body, bottomNavigationBar: bottomNavigationBar, floatingActionButton: floatingActionButton, extendBody: extendBody),
+  );
+}
+
+/// Faint hand-drawn style pattern: media icons or simple shapes, tilted and jittered on a fixed grid so it never moves.
+class DoodlePainter extends CustomPainter {
+  DoodlePainter(this.kind, this.colour);
+  final Doodle kind;
+  final Color colour;
+
+  static const _icons = [
+    Icons.play_arrow_rounded,
+    Icons.music_note_rounded,
+    Icons.movie_outlined,
+    Icons.headphones_rounded,
+    Icons.queue_music_rounded,
+    Icons.volume_up_rounded,
+    Icons.subtitles_outlined,
+    Icons.star_rounded,
+  ];
+  static const _cell = 84.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rnd = math.Random(7);
+    final stroke = Paint()
+      ..color = colour
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final painters = kind == Doodle.media
+        ? [
+            for (final i in _icons)
+              TextPainter(
+                text: TextSpan(
+                  text: String.fromCharCode(i.codePoint),
+                  style: TextStyle(fontFamily: i.fontFamily, package: i.fontPackage, fontSize: 30, color: colour),
+                ),
+                textDirection: TextDirection.ltr,
+              )..layout(),
+          ]
+        : const <TextPainter>[];
+    for (var y = 0; y * _cell < size.height + _cell; y++) {
+      for (var x = 0; x * _cell < size.width + _cell; x++) {
+        final pick = rnd.nextInt(8), turn = (rnd.nextDouble() - 0.5) * 0.9, dx = rnd.nextDouble() * 30, dy = rnd.nextDouble() * 30;
+        final c = Offset(x * _cell + dx + (y.isOdd ? _cell / 2 : 0), y * _cell + dy);
+        canvas
+          ..save()
+          ..translate(c.dx, c.dy)
+          ..rotate(turn);
+        if (kind == Doodle.media) {
+          final tp = painters[pick];
+          tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+        } else {
+          _shape(canvas, stroke, pick);
+        }
+        canvas.restore();
+      }
+    }
+  }
+
+  void _shape(Canvas canvas, Paint p, int pick) {
+    switch (pick % 6) {
+      case 0:
+        canvas.drawCircle(Offset.zero, 9, p);
+      case 1:
+        canvas
+          ..drawLine(const Offset(-9, 0), const Offset(9, 0), p)
+          ..drawLine(const Offset(0, -9), const Offset(0, 9), p);
+      case 2:
+        final w = Path()..moveTo(-16, 0);
+        for (var i = 0; i < 4; i++) {
+          w.relativeQuadraticBezierTo(4, i.isEven ? -10 : 10, 8, 0);
+        }
+        canvas.drawPath(w, p);
+      case 3:
+        canvas.drawPath(
+          Path()
+            ..moveTo(-9, 8)
+            ..lineTo(0, -9)
+            ..lineTo(9, 8)
+            ..close(),
+          p,
+        );
+      case 4:
+        final s = Path();
+        for (var i = 0; i < 10; i++) {
+          final r = i.isEven ? 11.0 : 4.5, a = -math.pi / 2 + i * math.pi / 5;
+          i == 0 ? s.moveTo(r * math.cos(a), r * math.sin(a)) : s.lineTo(r * math.cos(a), r * math.sin(a));
+        }
+        canvas.drawPath(s..close(), p);
+      default:
+        canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: 16, height: 16), const Radius.circular(4)), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(DoodlePainter old) => old.kind != kind || old.colour != colour;
 }
 
 class SectionHeader extends StatelessWidget {

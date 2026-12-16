@@ -10,6 +10,12 @@ enum VideoOrientation { auto, landscape, portrait, phone }
 
 enum DarkStyle { plum, oled, contrast }
 
+/// Page backgrounds of the plum dark style.
+/// Doodle pattern drawn faintly over the page background.
+enum Doodle { off, media, shapes }
+
+enum Backdrop { plum, sunset, ocean, forest, violet, slate, flat }
+
 enum ProgressStyle { straight, curved }
 
 enum ControlsPosition { bottom, top }
@@ -91,6 +97,11 @@ abstract final class S {
   // Look & feel
   static const themeMode = EnumSetting('themeMode', ThemeMode.system, ThemeMode.values);
   static const darkStyle = EnumSetting('darkStyle', DarkStyle.plum, DarkStyle.values);
+  static const backdrop = EnumSetting('backdrop', Backdrop.plum, Backdrop.values);
+  static const backdropAngle = NumSetting('backdropAngle', 180, 0, 360); // degrees, CSS style: 180 runs top to bottom
+  static const backdropGlow = NumSetting('backdropGlow', 0.16, 0, 0.4);
+  static const doodle = EnumSetting('doodle', Doodle.off, Doodle.values);
+  static const doodleStrength = NumSetting('doodleStrength', 0.08, 0.02, 0.25);
   static const accent = IntSetting('accent', 0xFFF16447, 0xFF000000, 0xFFFFFFFF);
   static const glass = NumSetting('glass', 0.78, 0.3, 1.0);
   static const blur = BoolSetting('blur', true);
@@ -171,6 +182,11 @@ abstract final class S {
   static const List<Setting<Object>> all = [
     themeMode,
     darkStyle,
+    backdrop,
+    backdropAngle,
+    backdropGlow,
+    doodle,
+    doodleStrength,
     accent,
     glass,
     blur,
@@ -235,6 +251,11 @@ abstract final class S {
   static const List<Setting<Object>> desktop = [deskSidebarRight, deskCompact, deskSections, deskTile];
   static const List<Setting<Object>> look = [
     darkStyle,
+    backdrop,
+    backdropAngle,
+    backdropGlow,
+    doodle,
+    doodleStrength,
     accent,
     glass,
     blur,

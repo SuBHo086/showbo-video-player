@@ -61,7 +61,7 @@ class _SearchScreenState extends State<SearchScreen> {
           if (res.songs.isNotEmpty) ...['Music · ${res.songs.length}', ...res.songs],
         ];
         final searching = _text.text.trim().isNotEmpty || _filters.isNotEmpty;
-        return Scaffold(
+        return PageScaffold(
           appBar: AppBar(
             titleSpacing: 0,
             title: TextField(
