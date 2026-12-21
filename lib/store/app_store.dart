@@ -21,7 +21,10 @@ enum ProgressStyle { straight, curved }
 enum ControlsPosition { bottom, top }
 
 /// Where the play controls sit: classic one row, floating above the panel, stacked in their own row, or in the centre of the picture.
-enum BarLayout { classic, floating, stacked, centre }
+enum BarLayout { classic, floating, stacked, centre, video }
+
+/// What the panels over the picture are made of.
+enum PanelLook { glass, solid, clear, dark, darkSolid, frosted }
 
 enum Motion { smooth, reduced }
 
@@ -109,6 +112,7 @@ abstract final class S {
   static const accent = IntSetting('accent', 0xFFF16447, 0xFF000000, 0xFFFFFFFF);
   static const glass = NumSetting('glass', 0.78, 0.3, 1.0);
   static const blur = BoolSetting('blur', true);
+  static const panelLook = EnumSetting('panelLook', PanelLook.glass, PanelLook.values);
   static const radius = NumSetting('radius', 18, 0, 28);
   static const iconSize = NumSetting('iconSize', 24, 20, 32);
   static const uiScale = NumSetting('uiScale', 1, 0.85, 1.3);
@@ -120,6 +124,9 @@ abstract final class S {
   static const motion = EnumSetting('motion', Motion.smooth, Motion.values);
   static const sideSliders = BoolSetting('sideSliders', true);
   static const volumeBoost = BoolSetting('volumeBoost', false);
+  static const volumeGain = NumSetting('volumeGain', 1, 1, 2); // the last loudness above 100%, kept for the next video
+  static const screenshotAsk = BoolSetting('screenshotAsk', false);
+  static const screenshotJpeg = BoolSetting('screenshotJpeg', false);
   static const timeDisplay = EnumSetting('timeDisplay', TimeDisplay.total, TimeDisplay.values);
   static const skipAnimation = EnumSetting('skipAnimation', SkipAnimation.ripple, SkipAnimation.values);
 
@@ -198,6 +205,7 @@ abstract final class S {
     accent,
     glass,
     blur,
+    panelLook,
     radius,
     iconSize,
     uiScale,
@@ -209,6 +217,9 @@ abstract final class S {
     motion,
     sideSliders,
     volumeBoost,
+    volumeGain,
+    screenshotAsk,
+    screenshotJpeg,
     timeDisplay,
     skipAnimation,
     resume,
@@ -271,6 +282,7 @@ abstract final class S {
     accent,
     glass,
     blur,
+    panelLook,
     radius,
     iconSize,
     uiScale,
@@ -282,6 +294,9 @@ abstract final class S {
     motion,
     sideSliders,
     volumeBoost,
+    volumeGain,
+    screenshotAsk,
+    screenshotJpeg,
     timeDisplay,
     skipAnimation,
   ];

@@ -15,13 +15,26 @@ class Glass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final st = ShowBoStyle.of(context);
-    final shape = circle ? const StadiumBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(st.radius));
+    final edge = st.look == PanelLook.frosted ? const BorderSide(color: Color(0x55FFFFFF)) : BorderSide.none;
+    final shape = circle ? StadiumBorder(side: edge) : RoundedRectangleBorder(borderRadius: BorderRadius.circular(st.radius), side: edge);
+    final theme = Theme.of(context);
+    Widget inner = Padding(padding: padding, child: child);
+    if (st.lightInk) {
+      inner = Theme(
+        data: theme.copyWith(
+          colorScheme: theme.colorScheme.copyWith(onSurface: Colors.white, onSurfaceVariant: const Color(0xCCFFFFFF), primary: Colors.white),
+          iconTheme: const IconThemeData(color: Colors.white),
+        ),
+        child: inner,
+      );
+    }
     Widget box = DecoratedBox(
       decoration: ShapeDecoration(color: st.glass, shape: shape),
-      child: Padding(padding: padding, child: child),
+      child: inner,
     );
     if (st.blur) {
-      final blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
+      final s = st.look == PanelLook.frosted ? 24.0 : 14.0;
+      final blur = ImageFilter.blur(sigmaX: s, sigmaY: s);
       // Inside a BackdropGroup (the player) all panels share one read of the picture behind them.
       box = BackdropGroup.of(context) == null ? BackdropFilter(filter: blur, child: box) : BackdropFilter.grouped(filter: blur, child: box);
     }

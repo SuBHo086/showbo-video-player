@@ -923,6 +923,11 @@ class Device : public std::enable_shared_from_this<Device> {
     } else if (m == "setFullscreen") {
       SetFullscreen(BoolArg(call, "value"));
       r->Success();
+    } else if (m == "picturesDir") {
+      const auto dir = KnownFolder(FOLDERID_Pictures) + L"\\ShowBo";
+      std::error_code ec;
+      fs::create_directories(dir, ec);
+      r->Success(ec ? EncodableValue() : EncodableValue(Utf8(dir)));
     } else if (m == "openUrl") {
       // Hands an https address to the default browser; ShowBo itself never goes online.
       const auto url = StringArg(call, "url");

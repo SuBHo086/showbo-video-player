@@ -92,6 +92,26 @@ class MainActivity : FlutterActivity() {
                     }.isSuccess
                     result.success(ok)
                 }
+                "savePicture" -> {
+                    // Into Pictures/ShowBo through the media store: needs no permission on Android 10 and up.
+                    val name = call.argument<String>("name") ?: "frame.png"
+                    val mime = call.argument<String>("mime") ?: "image/png"
+                    val bytes = call.argument<ByteArray>("bytes")
+                    io.execute {
+                        val ok = bytes != null && Build.VERSION.SDK_INT >= 29 && runCatching {
+                            val values = android.content.ContentValues().apply {
+                                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ShowBo")
+                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                            }
+                            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+                            contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+                            contentResolver.update(uri, android.content.ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                        }.isSuccess
+                        runOnUiThread { result.success(ok) }
+                    }
+                }
                 "openAppSettings" -> {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
                     result.success(null)

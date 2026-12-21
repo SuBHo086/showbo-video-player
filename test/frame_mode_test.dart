@@ -151,7 +151,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 500));
     double xOf(String label) {
-      final s = find.byWidgetPredicate((w) => w is Slider && w.semanticFormatterCallback?.call(0).startsWith(label) == true);
+      final s = find.bySemanticsLabel(label);
       expect(s, findsOneWidget, reason: label);
       return tester.getCenter(s).dx;
     }

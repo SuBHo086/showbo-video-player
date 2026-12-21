@@ -154,6 +154,23 @@ class Device {
   /// Opens an https link in the user's own browser (ShowBo never goes online itself); false if nothing could open it.
   static Future<bool> openUrl(String url) async => await _ch.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
 
+  /// Saves a picture where the gallery or Pictures folder shows it, with no questions asked. Returns where it went
+  /// ('Pictures/ShowBo'), or null if that didn't work (then the caller asks the user where to put it).
+  static Future<String?> savePicture(String name, Uint8List bytes, {required bool jpeg}) async {
+    try {
+      if (isDesktop) {
+        final dir = await _ch.invokeMethod<String>('picturesDir');
+        if (dir == null) return null;
+        await File('$dir\\$name').writeAsBytes(bytes);
+        return dir;
+      }
+      final ok = await _ch.invokeMethod<bool>('savePicture', {'name': name, 'bytes': bytes, 'mime': jpeg ? 'image/jpeg' : 'image/png'}) ?? false;
+      return ok ? 'Pictures/ShowBo' : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Android's settings page for ShowBo, where blocked permissions can still be allowed.
   static Future<void> openAppSettings() => _ch.invokeMethod('openAppSettings');
 

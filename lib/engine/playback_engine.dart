@@ -171,8 +171,8 @@ abstract class PlaybackEngine extends ChangeNotifier {
   /// Frame-by-frame mode: no sound while stepping (the mute setting the user sees is left alone).
   Future<void> setFrameMode(bool on);
 
-  /// The current frame as a PNG, without subtitles; null if there is no picture.
-  Future<Uint8List?> snapshot();
+  /// The current frame as a PNG (or a smaller JPEG), without subtitles; null if there is no picture.
+  Future<Uint8List?> snapshot({bool jpeg = false});
 
   /// Adds a subtitle file's [text] (SRT, VTT, ASS…) as a track and turns it on.
   Future<void> addSubtitle(String text, {required String title});

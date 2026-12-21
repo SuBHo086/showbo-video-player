@@ -227,6 +227,20 @@ class SettingsList extends StatelessWidget {
             format: pct,
             onChanged: (v) => store.set(S.glass, v),
           ),
+          ChoiceRow<PanelLook>(
+            label: 'Panel look',
+            detail: 'What the controls sit on over the picture. Panel opacity applies to Glass and Dark glass.',
+            value: store.get(S.panelLook),
+            options: const [
+              (PanelLook.glass, 'Glass'),
+              (PanelLook.frosted, 'Frosted'),
+              (PanelLook.clear, 'Clear'),
+              (PanelLook.dark, 'Dark glass'),
+              (PanelLook.solid, 'Solid'),
+              (PanelLook.darkSolid, 'Dark solid'),
+            ],
+            onChanged: (v) => store.set(S.panelLook, v),
+          ),
           toggle(S.blur, 'Frosted blur behind panels', 'Turn off on slower phones'),
           SliderRow(
             label: 'Corner roundness',
@@ -276,6 +290,7 @@ class SettingsList extends StatelessWidget {
                 (BarLayout.floating, 'Floating'),
                 (BarLayout.stacked, 'Stacked'),
                 (BarLayout.centre, 'Centre'),
+                (BarLayout.video, 'Video site'),
               ])
                 (l, name, PlayerSketch(layout: l, top: top, curved: curved)),
             ],
@@ -303,6 +318,8 @@ class SettingsList extends StatelessWidget {
             onChanged: (v) => store.set(S.timeDisplay, v),
           ),
           toggle(S.sideSliders, 'Volume & brightness sliders', 'Shown at the screen edges with the controls'),
+          toggle(S.screenshotAsk, 'Ask where to save pictures', 'Off: a screenshot goes straight into Pictures/ShowBo. On: you choose the place each time.'),
+          toggle(S.screenshotJpeg, 'Smaller screenshots (JPEG)', 'Off: lossless PNG, sharpest. On: JPEG, much smaller files.'),
           toggle(
             S.volumeBoost,
             'Volume up to 200%',

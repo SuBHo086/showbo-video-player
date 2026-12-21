@@ -327,9 +327,14 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Future<void> setGain(double gain) async {
-    await _np.setProperty('volume-max', '200');
-    await _np.setProperty('volume', (gain.clamp(1.0, 2.0) * 100).toStringAsFixed(0));
+    final g = gain.clamp(1.0, 2.0);
+    if (g == _gain) return; // a drag sends many; only a real change reaches mpv
+    if (_gain == 1) await _np.setProperty('volume-max', '200');
+    _gain = g;
+    await _np.setProperty('volume', (g * 100).toStringAsFixed(0));
   }
+
+  double _gain = 1;
 
   bool _frameMode = false;
   @override
@@ -362,7 +367,7 @@ class MediaKitEngine extends PlaybackEngine {
   }
 
   @override
-  Future<Uint8List?> snapshot() => _player.screenshot(format: 'image/png');
+  Future<Uint8List?> snapshot({bool jpeg = false}) => _player.screenshot(format: jpeg ? 'image/jpeg' : 'image/png');
 
   @override
   Future<void> addSubtitle(String text, {required String title}) async {

@@ -139,6 +139,20 @@ class PlayerSketch extends StatelessWidget {
         ],
       ),
       BarLayout.centre => panel([progress, info]),
+      BarLayout.video => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          progress,
+          const SizedBox(height: 3),
+          Row(
+            children: [
+              panel([transport(scale: 0.8)]),
+              const Spacer(),
+              panel([line(14, alpha: 0.8)]),
+            ],
+          ),
+        ],
+      ),
     };
     final topRow = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),

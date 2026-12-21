@@ -371,12 +371,12 @@ void main() {
   testWidgets('the side volume and brightness bars follow a swipe on the picture', (tester) async {
     await _open(tester, store: AppStore.memory()..set(S.sideSliders, true));
     await tester.pump(const Duration(seconds: 1)); // controls shown
-    final bars = find.byType(Slider);
+    final bars = find.byType(LevelBar);
     expect(bars, findsWidgets);
-    final before = [for (final b in bars.evaluate()) (b.widget as Slider).value];
+    final before = [for (final b in bars.evaluate()) (b.widget as LevelBar).fill];
     await tester.dragFrom(const Offset(1300, 400), const Offset(0, -150)); // right half: volume
     await tester.pump(const Duration(milliseconds: 100));
-    final after = [for (final b in bars.evaluate()) (b.widget as Slider).value];
+    final after = [for (final b in bars.evaluate()) (b.widget as LevelBar).fill];
     expect(after, isNot(before), reason: 'the bar moved with the swipe');
     await _done(tester);
   });

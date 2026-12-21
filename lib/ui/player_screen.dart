@@ -56,7 +56,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Timer? _hide, _hintTimer, _resumeTimer, _volumeWatch;
   void Function(String, Duration)? _musicButtons; // whoever had the headset buttons before this screen
   bool? _mediaPlaying; // what the notification was last told
-  (IconData, String, double?)? _hint; // icon, text, level 0–1
+  (IconData, String, double?, double)? _hint; // icon, text, bar fill 0–1, level in units (1 = 100%) for the colour
   Duration? _resumedAt;
   DateTime _lastSave = DateTime.now();
   double _volume = 0.5, _brightness = 0.5;
@@ -110,9 +110,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _musicButtons = Device.mediaHandler;
       Device.mediaHandler = _onMediaButton;
     }
-    e.setGain(1); // the boost starts again from normal with every video
+    // The loudness above 100% is kept from the last video, but only while the phone's own volume is still at the top.
+    final gain = store.get(S.volumeBoost) ? store.get(S.volumeGain) : 1.0;
+    e.setGain(gain);
     Device.volume().then((v) {
-      if (mounted) setState(() => _volume = v);
+      if (mounted) setState(() => _volume = gain > 1 && v >= .95 ? gain : v);
     });
     Device.brightness().then((v) {
       if (mounted) setState(() => _brightness = v ?? 0.5);
@@ -134,6 +136,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _hintTimer?.cancel();
     _resumeTimer?.cancel();
     _volumeWatch?.cancel();
+    _keepGain?.cancel();
     if (!Device.isDesktop && Device.mediaHandler == _onMediaButton) {
       Device.mediaHandler = _musicButtons;
       if (_owner == this) Device.mediaStop();
@@ -317,9 +320,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _armHide();
   }
 
-  void _showHint(IconData icon, String text, [double? level]) {
+  void _showHint(IconData icon, String text, [double? level, double units = 0]) {
     _hintTimer?.cancel();
-    setState(() => _hint = (icon, text, level));
+    setState(() => _hint = (icon, text, level, units));
     _hintTimer = Timer(const Duration(milliseconds: 800), () {
       if (mounted) setState(() => _hint = null);
     });
@@ -495,16 +498,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (mounted) _poke();
   }
 
-  /// Saves the picture on screen as a PNG wherever the user chooses.
+  /// Saves the picture on screen: straight into Pictures/ShowBo, or wherever the user chooses if they asked to be asked.
   Future<void> _saveFrame() async {
-    final png = await e.snapshot();
+    final jpeg = store.get(S.screenshotJpeg);
+    final png = await e.snapshot(jpeg: jpeg);
     if (!mounted) return;
     if (png == null) return _showHint(Icons.image_not_supported_outlined, 'No picture to save');
     final base = item.name.contains('.') ? item.name.substring(0, item.name.lastIndexOf('.')) : item.name;
     final at = formatTime(e.position.value).replaceAll(':', '-');
+    final name = '$base $at.${jpeg ? 'jpg' : 'png'}';
+    if (!store.get(S.screenshotAsk)) {
+      final where = await Device.savePicture(name, png, jpeg: jpeg);
+      if (!mounted) return;
+      if (where != null) return _showHint(Icons.check_rounded, 'Saved to $where');
+    }
     try {
-      final saved = await FilePicker.saveFile(fileName: '$base $at.png', bytes: png, mimeType: 'image/png', dialogTitle: 'Save this frame');
-      if (saved != null && mounted) _showHint(Icons.check_rounded, 'Frame saved');
+      final saved = await FilePicker.saveFile(fileName: name, bytes: png, mimeType: jpeg ? 'image/jpeg' : 'image/png', dialogTitle: 'Save this frame');
+      if (saved != null && mounted) _showHint(Icons.check_rounded, 'Picture saved');
     } catch (err) {
       if (mounted) _showHint(Icons.error_outline_rounded, "Couldn't save: $err");
     }
@@ -571,7 +581,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _skipBy(key == LogicalKeyboardKey.arrowRight);
     } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
       _setVolume(_volume + (key == LogicalKeyboardKey.arrowUp ? .05 : -.05));
-      _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume);
+      _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume, _volume);
     } else if (k is KeyDownEvent && (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.f11)) {
       _toggleFullscreen();
     } else if (k is KeyDownEvent && key == LogicalKeyboardKey.escape) {
@@ -580,6 +590,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _toggleSubtitles();
     } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyM) {
       _toggleMute();
+    } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyS) {
+      _saveFrame();
     } else if (key == LogicalKeyboardKey.comma || key == LogicalKeyboardKey.period) {
       _step(key == LogicalKeyboardKey.period);
     } else if (key == LogicalKeyboardKey.equal || key == LogicalKeyboardKey.add || key == LogicalKeyboardKey.numpadAdd) {
@@ -687,9 +699,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _setVolume(double v) {
     _volume = v.clamp(0.0, _maxVolume);
-    Device.setVolume(math.min(_volume, 1));
-    e.setGain(math.max(_volume, 1));
     setState(() {});
+    _pushVolume();
+  }
+
+  // A drag sends dozens of values a second; the phone and the engine only hear the latest, one at a time, so nothing queues up and lags.
+  bool _pushing = false;
+  Timer? _keepGain;
+  Future<void> _pushVolume() async {
+    if (_pushing) return;
+    _pushing = true;
+    try {
+      double? sent;
+      while (mounted && sent != _volume) {
+        sent = _volume;
+        await Device.setVolume(math.min(sent, 1));
+        await e.setGain(math.max(sent, 1));
+      }
+    } finally {
+      _pushing = false;
+    }
+    _keepGain?.cancel();
+    _keepGain = Timer(const Duration(milliseconds: 500), () => store.set(S.volumeGain, math.max(_volume, 1)));
   }
 
   void _setBrightness(double v) {
@@ -746,7 +777,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _showHint(Icons.light_mode_rounded, '${(_brightness * 100).round()}%', _brightness);
       case _Drag.volume:
         _setVolume(_volume - d.delta.dy / (size.height * 0.7));
-        _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume);
+        _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume, _volume);
       case null:
         break;
     }
@@ -852,6 +883,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             _poke();
           },
         ),
+        _Btn(icon: Icons.photo_camera_outlined, label: 'Screenshot${Device.isDesktop ? ' (S)' : ''}', onTap: _saveFrame),
         _Btn(
           icon: Icons.filter_frames_rounded,
           label: 'Frame by frame',
@@ -928,7 +960,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               _zoomBy(math.exp(-s.scrollDelta.dy / 500)); // Ctrl + wheel zooms the picture
             } else if (s is PointerScrollEvent) {
               _setVolume(_volume - s.scrollDelta.dy / 1000);
-              _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume);
+              _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume, _volume);
             }
           },
           child: Scaffold(
@@ -1120,6 +1152,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       icon: _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
       label: 'Volume',
       value: _volume / _maxVolume,
+      max: _maxVolume,
       onChanged: (v) {
         _setVolume(v * _maxVolume);
         _poke();
@@ -1231,11 +1264,12 @@ class _ResumePill extends StatelessWidget {
 
 class _HintPill extends StatelessWidget {
   const _HintPill({required this.hint});
-  final (IconData, String, double?) hint;
+  final (IconData, String, double?, double) hint;
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final (icon, text, level) = hint;
+    final (icon, text, level, units) = hint;
+    final color = levelColor(cs.primary, units);
     return Glass(
       padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5, vertical: Tokens.pad),
       child: Column(
@@ -1244,7 +1278,7 @@ class _HintPill extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, color: cs.primary),
+              Icon(icon, color: color),
               const SizedBox(width: Tokens.gap),
               Text(text, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
             ],
@@ -1253,7 +1287,14 @@ class _HintPill extends StatelessWidget {
             const SizedBox(height: Tokens.gap),
             SizedBox(
               width: 120,
-              child: LinearProgressIndicator(value: level, minHeight: 4, borderRadius: BorderRadius.circular(2)),
+              child: LevelBar(
+                fill: level,
+                color: color,
+                vertical: false,
+                thickness: 5,
+                mark: units > 0 && level > 0 && units / level > 1.001,
+                markAt: level > 0 ? level / units : .5,
+              ),
             ),
           ],
         ],
@@ -1264,14 +1305,16 @@ class _HintPill extends StatelessWidget {
 
 /// Vertical glass slider at the screen edge: brightness left, volume right, the same sides as the swipes.
 class _SideSlider extends StatelessWidget {
-  const _SideSlider({required this.icon, required this.label, required this.value, required this.onChanged});
+  const _SideSlider({required this.icon, required this.label, required this.value, required this.onChanged, this.max = 1});
   final IconData icon;
   final String label;
-  final double value;
+  final double value; // 0–1 along the bar
+  final double max; // what the top of the bar means, in units (2 = 200%)
   final ValueChanged<double> onChanged;
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final color = levelColor(cs.primary, value * max);
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 220),
@@ -1281,21 +1324,105 @@ class _SideSlider extends StatelessWidget {
           child: Column(
             children: [
               Expanded(
-                child: RotatedBox(
-                  quarterTurns: 3,
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(trackHeight: 6, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8)),
-                    child: Slider(value: value, onChanged: onChanged, semanticFormatterCallback: (v) => '$label ${(v * 100).round()}%'),
-                  ),
+                child: Semantics(
+                  label: label,
+                  value: '${(value * max * 100).round()}%',
+                  child: LevelBar(fill: value, color: color, vertical: true, thickness: 10, mark: max > 1, markAt: 1 / max, onChanged: onChanged),
                 ),
               ),
-              Icon(icon, size: 20, color: cs.onSurface),
+              const SizedBox(height: Tokens.gap),
+              Icon(icon, size: 20, color: color),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+/// The colour of a volume or brightness level: the app's colour up to 100%, then warming to orange and deepening to dark red at 200%.
+Color levelColor(Color base, double units) {
+  if (units <= 1) return base;
+  final t = (units - 1).clamp(0.0, 1.0);
+  return t < .5 ? Color.lerp(base, const Color(0xFFFF9800), t * 2)! : Color.lerp(const Color(0xFFFF9800), const Color(0xFF9B1111), (t - .5) * 2)!;
+}
+
+/// A bar that is filled exactly as far as its level, with a tick at 100% when it can go past it. Drag or tap it to set the level.
+class LevelBar extends StatelessWidget {
+  const LevelBar({
+    super.key,
+    required this.fill,
+    required this.color,
+    required this.vertical,
+    required this.thickness,
+    this.mark = false,
+    this.markAt = .5,
+    this.onChanged,
+  });
+  final double? fill;
+  final Color color;
+  final bool vertical;
+  final double thickness;
+  final bool mark;
+  final double markAt; // where 100% sits along the bar, 0–1
+  final ValueChanged<double>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      final length = vertical ? c.maxHeight : c.maxWidth;
+      final f = (fill ?? 0).clamp(0.0, 1.0);
+      double at(Offset p) => ((vertical ? 1 - p.dy / length : p.dx / length)).clamp(0.0, 1.0);
+      final bar = SizedBox(
+        width: vertical ? thickness + 20 : length,
+        height: vertical ? length : thickness,
+        child: CustomPaint(painter: _LevelPainter(f, color, vertical, thickness, mark, markAt, Theme.of(context).colorScheme.onSurface)),
+      );
+      if (onChanged == null) return bar;
+      return Center(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => onChanged!(at(d.localPosition)),
+          onVerticalDragUpdate: vertical ? (d) => onChanged!(at(d.localPosition)) : null,
+          onHorizontalDragUpdate: vertical ? null : (d) => onChanged!(at(d.localPosition)),
+          child: bar,
+        ),
+      );
+    },
+  );
+}
+
+class _LevelPainter extends CustomPainter {
+  _LevelPainter(this.fill, this.color, this.vertical, this.thickness, this.mark, this.markAt, this.ink);
+  final double fill, thickness, markAt;
+  final Color color, ink;
+  final bool vertical, mark;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final len = vertical ? size.height : size.width;
+    final r = Radius.circular(thickness / 2);
+    final track = vertical ? Rect.fromCenter(center: size.center(Offset.zero), width: thickness, height: len) : Rect.fromLTWH(0, 0, len, thickness);
+    canvas.drawRRect(RRect.fromRectAndRadius(track, r), Paint()..color = ink.withValues(alpha: .22));
+    if (fill > 0) {
+      final part = vertical ? Rect.fromLTRB(track.left, track.bottom - len * fill, track.right, track.bottom) : Rect.fromLTWH(0, 0, len * fill, thickness);
+      canvas.drawRRect(RRect.fromRectAndRadius(part, r), Paint()..color = color);
+    }
+    if (mark) {
+      final p = Paint()
+        ..color = ink.withValues(alpha: .85)
+        ..strokeWidth = 2;
+      if (vertical) {
+        final y = track.bottom - len * markAt;
+        canvas.drawLine(Offset(track.left - 3, y), Offset(track.right + 3, y), p);
+      } else {
+        final x = len * markAt;
+        canvas.drawLine(Offset(x, -2), Offset(x, thickness + 2), p);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LevelPainter o) => o.fill != fill || o.color != color || o.mark != mark || o.markAt != markAt;
 }
 
 /// The speed button: a gauge icon, with the speed in a small badge when it isn't normal.
@@ -1557,6 +1684,40 @@ class _StageBar extends StatelessWidget {
         ],
       ),
       BarLayout.centre => panel([?head, timeline, info]), // the play controls sit in the middle of the picture
+      // Like a video site: the title in a pill, the bare timeline across the width, the controls in two pills under it.
+      BarLayout.video => ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Tokens.barMaxWidth),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Glass(
+                circle: true,
+                padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5, vertical: Tokens.gap),
+                child: _TitleBlock(title: title, engine: e),
+              ),
+            ),
+            timeline,
+            Row(
+              children: [
+                Flexible(
+                  child: FittedBox(child: Glass(circle: true, child: transport)),
+                ),
+                const Spacer(),
+                Flexible(
+                  flex: 2,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(child: Glass(circle: true, child: tools)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     };
   }
 }

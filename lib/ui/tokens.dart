@@ -138,6 +138,7 @@ class _NoTransition extends PageTransitionsBuilder {
 class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
   const ShowBoStyle({
     required this.glass,
+    required this.look,
     required this.blur,
     required this.radius,
     required this.icon,
@@ -154,8 +155,16 @@ class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
   });
 
   factory ShowBoStyle.from(AppStore s, {required Color surface, required bool dark, required Color page, required Color ink}) => ShowBoStyle(
-    glass: surface.withValues(alpha: s.get(S.glass)),
-    blur: s.get(S.blur),
+    glass: switch (s.get(S.panelLook)) {
+      PanelLook.glass => surface.withValues(alpha: s.get(S.glass)),
+      PanelLook.solid => surface,
+      PanelLook.clear => const Color(0x24000000),
+      PanelLook.dark => const Color(0xFF0A0A0F).withValues(alpha: s.get(S.glass).clamp(0.45, 0.95)),
+      PanelLook.darkSolid => const Color(0xFF0A0A0F),
+      PanelLook.frosted => const Color(0x29FFFFFF),
+    },
+    look: s.get(S.panelLook),
+    blur: s.get(S.blur) && s.get(S.panelLook) != PanelLook.solid && s.get(S.panelLook) != PanelLook.darkSolid && s.get(S.panelLook) != PanelLook.clear,
     radius: s.get(S.radius),
     icon: s.get(S.iconSize),
     timeline: s.get(S.timeline),
@@ -173,6 +182,10 @@ class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
   static ShowBoStyle of(BuildContext context) => Theme.of(context).extension<ShowBoStyle>()!;
 
   final Color glass; // overlay panels over the picture
+  final PanelLook look;
+
+  /// Panels that are dark or see-through over the picture: their icons and text are light whatever the theme.
+  bool get lightInk => look == PanelLook.clear || look == PanelLook.dark || look == PanelLook.darkSolid || look == PanelLook.frosted;
   final bool blur;
   final double radius;
   final double icon;
