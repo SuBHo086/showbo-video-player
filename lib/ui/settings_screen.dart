@@ -102,570 +102,842 @@ class SettingsList extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: store, builder: (context, _) => _layout(context, _children(context)));
+
+  List<Widget> _children(BuildContext context) {
     final t = Theme.of(context);
     String pct(double v) => '${(v * 100).round()}%';
     Widget toggle(BoolSetting s, String title, [String? sub]) =>
         SwitchListTile(title: Text(title), subtitle: sub == null ? null : Text(sub), value: store.get(s), onChanged: (v) => store.set(s, v));
-
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) {
-        final top = store.get(S.controlsPosition) == ControlsPosition.top, curved = store.get(S.progressStyle) == ProgressStyle.curved;
-        return _layout(context, [
-          // ---------------- Look & feel
-          const SectionHeader('Appearance', icon: Icons.palette_outlined),
-          PictureChoice<ThemeMode>(
-            label: 'Mode',
-            value: store.get(S.themeMode),
-            options: [
-              (ThemeMode.system, 'System', themeSketch(store.get(S.darkStyle), split: true)),
-              (ThemeMode.dark, 'Dark', themeSketch(store.get(S.darkStyle))),
-              (ThemeMode.light, 'Light', themeSketch(null)),
-            ],
-            onChanged: (v) => store.set(S.themeMode, v),
-          ),
-          PictureChoice<DarkStyle>(
-            label: 'Dark style',
-            value: store.get(S.darkStyle),
-            options: [
-              (DarkStyle.plum, 'Plum', themeSketch(DarkStyle.plum)),
-              (DarkStyle.oled, 'OLED black', themeSketch(DarkStyle.oled)),
-              (DarkStyle.contrast, 'High contrast', themeSketch(DarkStyle.contrast)),
-            ],
-            onChanged: (v) => store.set(S.darkStyle, v),
-          ),
-          if (store.get(S.darkStyle) == DarkStyle.plum) ...[
-            PictureChoice<Backdrop>(
-              label: 'Dark background',
-              value: store.get(S.backdrop),
-              options: [
-                for (final b in Backdrop.values)
-                  (
-                    b,
-                    b == Backdrop.flat ? 'Flat' : b.name[0].toUpperCase() + b.name.substring(1),
-                    b == Backdrop.flat
-                        ? themeSketch(DarkStyle.plum)
-                        : Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              DecoratedBox(decoration: Tokens.backdropDecoration(b, store.get(S.backdropAngle), 0)),
-                              DecoratedBox(decoration: Tokens.backdropGlowDecoration(b, store.get(S.backdropAngle), store.get(S.backdropGlow))),
-                            ],
-                          ),
-                  ),
-              ],
-              onChanged: (v) => store.set(S.backdrop, v),
-            ),
-            if (store.get(S.backdrop) != Backdrop.flat) ...[
-              SliderRow(
-                label: 'Gradient angle',
-                value: store.get(S.backdropAngle),
-                min: 0,
-                max: 360,
-                divisions: 24,
-                fallback: 180,
-                format: (v) => '${v.round()}°',
-                onChanged: (v) => store.set(S.backdropAngle, v),
+    final top = store.get(S.controlsPosition) == ControlsPosition.top, curved = store.get(S.progressStyle) == ProgressStyle.curved;
+    return [
+      // ---------------- Look & feel
+      const SectionHeader('Appearance', icon: Icons.palette_outlined),
+      PictureChoice<ThemeMode>(
+        label: 'Mode',
+        value: store.get(S.themeMode),
+        options: [
+          (ThemeMode.system, 'System', themeSketch(store.get(S.darkStyle), split: true)),
+          (ThemeMode.dark, 'Dark', themeSketch(store.get(S.darkStyle))),
+          (ThemeMode.light, 'Light', themeSketch(null)),
+        ],
+        onChanged: (v) => store.set(S.themeMode, v),
+      ),
+      PictureChoice<DarkStyle>(
+        label: 'Dark style',
+        value: store.get(S.darkStyle),
+        options: [
+          (DarkStyle.plum, 'Plum', themeSketch(DarkStyle.plum)),
+          (DarkStyle.oled, 'OLED black', themeSketch(DarkStyle.oled)),
+          (DarkStyle.contrast, 'High contrast', themeSketch(DarkStyle.contrast)),
+        ],
+        onChanged: (v) => store.set(S.darkStyle, v),
+      ),
+      if (store.get(S.darkStyle) == DarkStyle.plum) ...[
+        PictureChoice<Backdrop>(
+          label: 'Dark background',
+          value: store.get(S.backdrop),
+          options: [
+            for (final b in Backdrop.values)
+              (
+                b,
+                b == Backdrop.flat ? 'Flat' : b.name[0].toUpperCase() + b.name.substring(1),
+                b == Backdrop.flat
+                    ? themeSketch(DarkStyle.plum)
+                    : Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          DecoratedBox(decoration: Tokens.backdropDecoration(b, store.get(S.backdropAngle), 0)),
+                          DecoratedBox(decoration: Tokens.backdropGlowDecoration(b, store.get(S.backdropAngle), store.get(S.backdropGlow))),
+                        ],
+                      ),
               ),
-              SliderRow(
-                label: 'Glow',
-                value: store.get(S.backdropGlow),
-                min: 0,
-                max: 0.4,
-                divisions: 20,
-                fallback: 0.16,
-                format: (v) => '${(v / 0.4 * 100).round()}%',
-                onChanged: (v) => store.set(S.backdropGlow, v),
-              ),
-            ],
           ],
-          ChoiceRow<Doodle>(
-            label: 'Doodles',
-            value: store.get(S.doodle),
-            options: const [(Doodle.off, 'Off'), (Doodle.media, 'Media'), (Doodle.shapes, 'Shapes')],
-            onChanged: (v) => store.set(S.doodle, v),
-          ),
-          if (store.get(S.doodle) != Doodle.off)
-            SliderRow(
-              label: 'Doodle strength',
-              value: store.get(S.doodleStrength),
-              min: 0.02,
-              max: 0.25,
-              divisions: 23,
-              fallback: 0.08,
-              format: (v) => '${(v / 0.25 * 100).round()}%',
-              onChanged: (v) => store.set(S.doodleStrength, v),
-            ),
-          const ListTile(title: Text('Accent colour'), subtitle: Text('Buttons, progress, highlights. Pick a preset or any colour.')),
-          ColorChooser(value: Color(store.get(S.accent)), presets: Tokens.accents, onChanged: (c) => store.set(S.accent, c.toARGB32())),
+          onChanged: (v) => store.set(S.backdrop, v),
+        ),
+        if (store.get(S.backdrop) != Backdrop.flat) ...[
           SliderRow(
-            label: 'Text size',
-            value: store.get(S.uiScale),
-            min: 0.85,
-            max: 1.3,
-            divisions: 9,
-            fallback: 1,
-            format: pct,
-            onChanged: (v) => store.set(S.uiScale, v),
-          ),
-          ChoiceRow<Motion>(
-            label: 'Animations',
-            value: store.get(S.motion),
-            options: const [(Motion.smooth, 'Smooth'), (Motion.reduced, 'Reduced')],
-            onChanged: (v) => store.set(S.motion, v),
-          ),
-
-          const SectionHeader('Player controls', icon: Icons.tune_rounded),
-          SliderRow(
-            label: 'Panel opacity',
-            value: store.get(S.glass),
-            min: 0.3,
-            max: 1,
-            divisions: 14,
-            fallback: 0.78,
-            format: pct,
-            onChanged: (v) => store.set(S.glass, v),
-          ),
-          ChoiceRow<PanelLook>(
-            label: 'Panel look',
-            detail: 'What the controls sit on over the picture. Panel opacity applies to Glass and Dark glass.',
-            value: store.get(S.panelLook),
-            options: const [
-              (PanelLook.glass, 'Glass'),
-              (PanelLook.frosted, 'Frosted'),
-              (PanelLook.clear, 'Clear'),
-              (PanelLook.dark, 'Dark glass'),
-              (PanelLook.solid, 'Solid'),
-              (PanelLook.darkSolid, 'Dark solid'),
-            ],
-            onChanged: (v) => store.set(S.panelLook, v),
-          ),
-          toggle(S.blur, 'Frosted blur behind panels', 'Turn off on slower phones'),
-          SliderRow(
-            label: 'Corner roundness',
-            value: store.get(S.radius),
+            label: 'Gradient angle',
+            value: store.get(S.backdropAngle),
             min: 0,
-            max: 28,
-            divisions: 14,
-            fallback: 18,
-            format: (v) => '${v.round()}',
-            onChanged: (v) => store.set(S.radius, v),
+            max: 360,
+            divisions: 24,
+            fallback: 180,
+            format: (v) => '${v.round()}°',
+            onChanged: (v) => store.set(S.backdropAngle, v),
           ),
           SliderRow(
-            label: 'Button size',
-            value: store.get(S.iconSize),
-            min: 20,
-            max: 32,
-            divisions: 6,
-            fallback: 24,
-            format: (v) => '${v.round()}',
-            onChanged: (v) => store.set(S.iconSize, v),
-          ),
-          PictureChoice<ProgressStyle>(
-            label: 'Progress bar',
-            value: store.get(S.progressStyle),
-            options: [
-              (ProgressStyle.straight, 'Straight', PlayerSketch(layout: store.get(S.barLayout))),
-              (ProgressStyle.curved, 'Curved', PlayerSketch(layout: store.get(S.barLayout), curved: true)),
-            ],
-            onChanged: (v) => store.set(S.progressStyle, v),
-          ),
-          SliderRow(
-            label: 'Progress bar thickness',
-            value: store.get(S.timeline),
-            min: 2,
-            max: 10,
-            divisions: 8,
-            fallback: 4,
-            format: (v) => '${v.round()}',
-            onChanged: (v) => store.set(S.timeline, v),
-          ),
-          PictureChoice<BarLayout>(
-            label: 'Play controls',
-            value: store.get(S.barLayout),
-            options: [
-              for (final (l, name) in const [
-                (BarLayout.classic, 'Classic'),
-                (BarLayout.floating, 'Floating'),
-                (BarLayout.stacked, 'Stacked'),
-                (BarLayout.centre, 'Centre'),
-                (BarLayout.video, 'Video site'),
-              ])
-                (l, name, PlayerSketch(layout: l, top: top, curved: curved)),
-            ],
-            onChanged: (v) => store.set(S.barLayout, v),
-          ),
-          PictureChoice<ControlsPosition>(
-            label: 'Control panel',
-            value: store.get(S.controlsPosition),
-            options: [
-              (ControlsPosition.bottom, 'Bottom', PlayerSketch(layout: store.get(S.barLayout), curved: curved)),
-              (ControlsPosition.top, 'Top', PlayerSketch(layout: store.get(S.barLayout), top: true, curved: curved)),
-            ],
-            onChanged: (v) => store.set(S.controlsPosition, v),
-          ),
-          ChoiceRow<int>(
-            label: 'Hide controls after',
-            value: store.get(S.autoHide),
-            options: const [(2, '2 s'), (3, '3 s'), (5, '5 s'), (8, '8 s'), (0, 'Never')],
-            onChanged: (v) => store.set(S.autoHide, v),
-          ),
-          ChoiceRow<TimeDisplay>(
-            label: 'Time on the right',
-            value: store.get(S.timeDisplay),
-            options: const [(TimeDisplay.total, 'Total length'), (TimeDisplay.remaining, 'Time left')],
-            onChanged: (v) => store.set(S.timeDisplay, v),
-          ),
-          toggle(S.sideSliders, 'Volume & brightness sliders', 'Shown at the screen edges with the controls'),
-          toggle(S.screenshotAsk, 'Ask where to save pictures', 'Off: a screenshot goes straight into Pictures/ShowBo. On: you choose the place each time.'),
-          toggle(S.screenshotJpeg, 'Smaller screenshots (JPEG)', 'Off: lossless PNG, sharpest. On: JPEG, much smaller files.'),
-          toggle(
-            S.volumeBoost,
-            'Volume up to 200%',
-            'Lets the volume go past the maximum for quiet videos. Loud sound can distort and hurt your ears, so turn it up slowly.',
-          ),
-          ChoiceRow<SkipAnimation>(
-            label: 'Skip animation',
-            value: store.get(S.skipAnimation),
-            options: const [
-              (SkipAnimation.ripple, 'Ripple'),
-              (SkipAnimation.arrows, 'Arrows'),
-              (SkipAnimation.pulse, 'Pulse'),
-              (SkipAnimation.simple, 'Simple'),
-              (SkipAnimation.off, 'Off'),
-            ],
-            onChanged: (v) => store.set(S.skipAnimation, v),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: () => store.reset(S.look),
-              icon: const Icon(Icons.restart_alt_rounded),
-              label: const Text('Restore default look'),
-            ),
-          ),
-
-          // ---------------- Playback
-          const SectionHeader('Playback', icon: Icons.play_circle_outline_rounded),
-          toggle(S.resume, 'Continue where you left off', 'Every video, in folders and groups'),
-          toggle(S.autoplayNext, 'Play the next video automatically', 'Next in the same folder or group'),
-          ChoiceRow<int>(
-            label: 'Skip step',
-            value: store.get(S.skipSeconds),
-            options: const [(5, '5 s'), (10, '10 s'), (15, '15 s'), (30, '30 s'), (60, '60 s')],
-            onChanged: (v) => store.set(S.skipSeconds, v),
-          ),
-          SliderRow(
-            label: 'Starting speed',
-            value: store.get(S.defaultSpeed),
-            min: minSpeed,
-            max: maxSpeed,
-            divisions: 75,
-            fallback: 1,
-            format: formatSpeed,
-            onChanged: (v) => store.set(S.defaultSpeed, roundSpeed(v)),
-          ),
-          SliderRow(
-            label: 'Speed while holding',
-            value: store.get(S.holdSpeed),
-            min: 1.25,
-            max: maxSpeed,
-            divisions: 55,
-            fallback: 2,
-            format: formatSpeed,
-            onChanged: (v) => store.set(S.holdSpeed, roundSpeed(v)),
-          ),
-          toggle(S.askDeleteWhenDone, 'Offer to delete a video when it ends', 'Asks every time; nothing is deleted without your OK'),
-
-          if (Device.isDesktop) ...[
-            const SectionHeader('Mouse & keyboard', icon: Icons.mouse_outlined),
-            toggle(
-              S.gestures,
-              'Mouse gestures',
-              'Double-click for full screen. Hold the right half for fast playback. Drag sideways to seek, up or down for volume (and brightness on the left, where the screen allows)',
-            ),
-            const ListTile(
-              title: Text('Keyboard'),
-              subtitle: Text(
-                'Space: play or pause · ← →: skip · ↑ ↓: volume · F: full screen · C: subtitles · M: mute · , .: frame by frame · + − 0: zoom (or Ctrl + wheel) · Esc: leave full screen',
-              ),
-            ),
-          ] else ...[
-            const SectionHeader('Screen & gestures', icon: Icons.screen_rotation_rounded),
-            for (final (o, label, detail) in [
-              (VideoOrientation.auto, 'Match the video', 'Wide videos open in landscape, tall ones in portrait'),
-              (VideoOrientation.landscape, 'Always landscape', null),
-              (VideoOrientation.portrait, 'Always portrait', null),
-              (VideoOrientation.phone, 'Follow the phone', 'Uses your phone\'s auto-rotate setting'),
-            ])
-              RadioRow(label, store.get(S.orientation) == o, () => store.set(S.orientation, o), detail: detail),
-            toggle(
-              S.gestures,
-              'Gestures',
-              'Double-tap the sides to skip, the middle to pause. Hold the right side for fast playback. Swipe sideways to seek, up or down on the left for brightness and on the right for volume',
-            ),
-          ],
-
-          if (Device.isDesktop || isWide(context)) ...[
-            const SectionHeader('Desktop layout', icon: Icons.dashboard_customize_outlined),
-            DesktopLayoutOptions(store: store, header: false),
-          ],
-
-          // ---------------- Sound & music
-          const SectionHeader('Sound & music', icon: Icons.graphic_eq_rounded),
-          ListTile(
-            leading: const Icon(Icons.equalizer_rounded),
-            title: const Text('Equalizer'),
-            subtitle: Text(store.get(S.eqOn) ? '10 bands, 16 presets + yours, bass, treble, balance, width, mono' : 'Off'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => EqualizerSheet.show(context, store, () async {}), // applied when the next video or song opens
-          ),
-          ChoiceRow<VisualizerStyle>(
-            label: 'Music visualizer',
-            detail: 'Moves with the real sound of each song',
-            value: store.get(S.visualizer),
-            options: [for (final e in visualizerNames.entries) (e.key, e.value)],
-            onChanged: (v) => store.set(S.visualizer, v),
-          ),
-          ChoiceRow<CoverShape>(
-            label: 'Cover shape',
-            detail: 'The picture in the middle of Now playing',
-            value: store.get(S.coverShape),
-            options: [for (final e in coverShapeNames.entries) (e.key, e.value)],
-            onChanged: (v) => store.set(S.coverShape, v),
-          ),
-          ChoiceRow<MusicBackdrop>(
-            label: 'Song background',
-            detail: 'Behind the visualizer in Now playing',
-            value: store.get(S.musicBackdrop),
-            options: [for (final e in musicBackdropNames.entries) (e.key, e.value)],
-            onChanged: (v) => store.set(S.musicBackdrop, v),
-          ),
-          if (store.get(S.musicBackdrop) == MusicBackdrop.picture)
-            ListTile(
-              leading: const Icon(Icons.image_outlined),
-              title: const Text('Choose a picture'),
-              subtitle: Text(
-                store.get(S.musicBackdropPicture).isEmpty
-                    ? 'None chosen yet: the blurred cover shows instead'
-                    : 'A copy is kept inside ShowBo; your original is not touched',
-              ),
-              onTap: () => _pickMusicPicture(context),
-            ),
-          SwitchListTile(
-            title: const Text('Use my accent colour'),
-            subtitle: const Text('Paint every visualizer in your accent colour instead of its own'),
-            value: store.get(S.visualizerAccent),
-            onChanged: (v) => store.set(S.visualizerAccent, v),
-          ),
-          toggle(S.lightEffects, 'Light effects', 'Simpler glow at 30 frames a second, smoother on slower phones'),
-          SliderRow(
-            label: 'Visualizer intensity',
-            value: store.get(S.visualizerIntensity),
-            min: 0.4,
-            max: 2,
-            divisions: 16,
-            fallback: 1,
-            format: pct,
-            onChanged: (v) => store.set(S.visualizerIntensity, v),
-          ),
-
-          // ---------------- Subtitles
-          const SectionHeader('Subtitles', icon: Icons.closed_caption_outlined),
-          _SubtitlePreview(store: store),
-          SliderRow(
-            label: 'Size',
-            value: store.get(S.subtitleScale),
-            min: 0.5,
-            max: 2.5,
+            label: 'Glow',
+            value: store.get(S.backdropGlow),
+            min: 0,
+            max: 0.4,
             divisions: 20,
-            fallback: 1,
-            format: pct,
-            onChanged: (v) => store.set(S.subtitleScale, v),
+            fallback: 0.16,
+            format: (v) => '${(v / 0.4 * 100).round()}%',
+            onChanged: (v) => store.set(S.backdropGlow, v),
           ),
-          const ListTile(title: Text('Colour')),
-          ColorChooser(value: Color(store.get(S.subtitleColor)), presets: Tokens.subtitleColors, onChanged: (c) => store.set(S.subtitleColor, c.toARGB32())),
-          SliderRow(
-            label: 'Background',
-            value: store.get(S.subtitleBg),
-            min: 0,
-            max: 1,
-            divisions: 20,
-            fallback: 0.55,
-            format: pct,
-            onChanged: (v) => store.set(S.subtitleBg, v),
-          ),
-          SliderRow(
-            label: 'Height from bottom',
-            value: store.get(S.subtitleLift),
-            min: 0,
-            max: 85,
-            divisions: 85,
-            fallback: 4,
-            format: (v) => '${v.round()}%',
-            onChanged: (v) => store.set(S.subtitleLift, v),
-          ),
-          toggle(S.subtitleBold, 'Bold text'),
+        ],
+      ],
+      ChoiceRow<Doodle>(
+        label: 'Doodles',
+        value: store.get(S.doodle),
+        options: const [(Doodle.off, 'Off'), (Doodle.media, 'Media'), (Doodle.shapes, 'Shapes')],
+        onChanged: (v) => store.set(S.doodle, v),
+      ),
+      if (store.get(S.doodle) != Doodle.off)
+        SliderRow(
+          label: 'Doodle strength',
+          value: store.get(S.doodleStrength),
+          min: 0.02,
+          max: 0.25,
+          divisions: 23,
+          fallback: 0.08,
+          format: (v) => '${(v / 0.25 * 100).round()}%',
+          onChanged: (v) => store.set(S.doodleStrength, v),
+        ),
+      const ListTile(title: Text('Accent colour'), subtitle: Text('Buttons, progress, highlights. Pick a preset or any colour.')),
+      ColorChooser(value: Color(store.get(S.accent)), presets: Tokens.accents, onChanged: (c) => store.set(S.accent, c.toARGB32())),
+      SliderRow(
+        label: 'Text size',
+        value: store.get(S.uiScale),
+        min: 0.85,
+        max: 1.3,
+        divisions: 9,
+        fallback: 1,
+        format: pct,
+        onChanged: (v) => store.set(S.uiScale, v),
+      ),
+      ChoiceRow<Motion>(
+        label: 'Animations',
+        value: store.get(S.motion),
+        options: const [(Motion.smooth, 'Smooth'), (Motion.reduced, 'Reduced')],
+        onChanged: (v) => store.set(S.motion, v),
+      ),
 
-          // ---------------- Privacy
-          const SectionHeader('Privacy', icon: Icons.shield_outlined),
-          const ListTile(
-            leading: Icon(Icons.wifi_off_rounded),
-            title: Text('No internet access'),
-            subtitle: Text('ShowBo has no permission to go online. Your history and groups stay on this device and are not backed up.'),
-          ),
-          toggle(S.history, 'Remember what I watch', 'Off = private mode: no progress or watched marks are saved'),
-          ListTile(
-            leading: const Icon(Icons.history_toggle_off_rounded),
-            title: const Text('Clear watch history'),
-            subtitle: const Text('Forget progress and watched marks. Groups are kept.'),
-            onTap: () async {
-              if (await confirm(context, 'Clear watch history?', 'Every video will start from the beginning and lose its watched mark.', 'Clear')) {
-                store.clearHistory();
-              }
-            },
-          ),
+      const SectionHeader('Player controls', icon: Icons.tune_rounded),
+      SliderRow(
+        label: 'Panel opacity',
+        value: store.get(S.glass),
+        min: 0.3,
+        max: 1,
+        divisions: 14,
+        fallback: 0.78,
+        format: pct,
+        onChanged: (v) => store.set(S.glass, v),
+      ),
+      ChoiceRow<PanelLook>(
+        label: 'Panel look',
+        detail: 'What the controls sit on over the picture. Panel opacity applies to Glass and Dark glass.',
+        value: store.get(S.panelLook),
+        options: const [
+          (PanelLook.glass, 'Glass'),
+          (PanelLook.frosted, 'Frosted'),
+          (PanelLook.clear, 'Clear'),
+          (PanelLook.dark, 'Dark glass'),
+          (PanelLook.solid, 'Solid'),
+          (PanelLook.darkSolid, 'Dark solid'),
+        ],
+        onChanged: (v) => store.set(S.panelLook, v),
+      ),
+      toggle(S.blur, 'Frosted blur behind panels', 'Turn off on slower phones'),
+      SliderRow(
+        label: 'Corner roundness',
+        value: store.get(S.radius),
+        min: 0,
+        max: 28,
+        divisions: 14,
+        fallback: 18,
+        format: (v) => '${v.round()}',
+        onChanged: (v) => store.set(S.radius, v),
+      ),
+      SliderRow(
+        label: 'Button size',
+        value: store.get(S.iconSize),
+        min: 20,
+        max: 32,
+        divisions: 6,
+        fallback: 24,
+        format: (v) => '${v.round()}',
+        onChanged: (v) => store.set(S.iconSize, v),
+      ),
+      PictureChoice<ProgressStyle>(
+        label: 'Progress bar',
+        value: store.get(S.progressStyle),
+        options: [
+          (ProgressStyle.straight, 'Straight', PlayerSketch(layout: store.get(S.barLayout))),
+          (ProgressStyle.curved, 'Curved', PlayerSketch(layout: store.get(S.barLayout), curved: true)),
+        ],
+        onChanged: (v) => store.set(S.progressStyle, v),
+      ),
+      SliderRow(
+        label: 'Progress bar thickness',
+        value: store.get(S.timeline),
+        min: 2,
+        max: 10,
+        divisions: 8,
+        fallback: 4,
+        format: (v) => '${v.round()}',
+        onChanged: (v) => store.set(S.timeline, v),
+      ),
+      PictureChoice<BarLayout>(
+        label: 'Play controls',
+        value: store.get(S.barLayout),
+        options: [
+          for (final (l, name) in const [
+            (BarLayout.classic, 'Classic'),
+            (BarLayout.floating, 'Floating'),
+            (BarLayout.stacked, 'Stacked'),
+            (BarLayout.centre, 'Centre'),
+            (BarLayout.video, 'Video site'),
+          ])
+            (l, name, PlayerSketch(layout: l, top: top, curved: curved)),
+        ],
+        onChanged: (v) => store.set(S.barLayout, v),
+      ),
+      PictureChoice<ControlsPosition>(
+        label: 'Control panel',
+        value: store.get(S.controlsPosition),
+        options: [
+          (ControlsPosition.bottom, 'Bottom', PlayerSketch(layout: store.get(S.barLayout), curved: curved)),
+          (ControlsPosition.top, 'Top', PlayerSketch(layout: store.get(S.barLayout), top: true, curved: curved)),
+        ],
+        onChanged: (v) => store.set(S.controlsPosition, v),
+      ),
+      ChoiceRow<int>(
+        label: 'Hide controls after',
+        value: store.get(S.autoHide),
+        options: const [(2, '2 s'), (3, '3 s'), (5, '5 s'), (8, '8 s'), (0, 'Never')],
+        onChanged: (v) => store.set(S.autoHide, v),
+      ),
+      ChoiceRow<TimeDisplay>(
+        label: 'Time on the right',
+        value: store.get(S.timeDisplay),
+        options: const [(TimeDisplay.total, 'Total length'), (TimeDisplay.remaining, 'Time left')],
+        onChanged: (v) => store.set(S.timeDisplay, v),
+      ),
+      toggle(S.sideSliders, 'Volume & brightness sliders', 'Shown at the screen edges with the controls'),
+      toggle(S.screenshotAsk, 'Ask where to save pictures', 'Off: a screenshot goes straight into Pictures/ShowBo. On: you choose the place each time.'),
+      toggle(S.screenshotJpeg, 'Smaller screenshots (JPEG)', 'Off: lossless PNG, sharpest. On: JPEG, much smaller files.'),
+      toggle(
+        S.volumeBoost,
+        'Volume up to 200%',
+        'Lets the volume go past the maximum for quiet videos. Loud sound can distort and hurt your ears, so turn it up slowly.',
+      ),
+      ChoiceRow<SkipAnimation>(
+        label: 'Skip animation',
+        value: store.get(S.skipAnimation),
+        options: const [
+          (SkipAnimation.ripple, 'Ripple'),
+          (SkipAnimation.arrows, 'Arrows'),
+          (SkipAnimation.pulse, 'Pulse'),
+          (SkipAnimation.simple, 'Simple'),
+          (SkipAnimation.off, 'Off'),
+        ],
+        onChanged: (v) => store.set(S.skipAnimation, v),
+      ),
+      Align(
+        alignment: Alignment.centerRight,
+        child: TextButton.icon(onPressed: () => store.reset(S.look), icon: const Icon(Icons.restart_alt_rounded), label: const Text('Restore default look')),
+      ),
 
-          // ---------------- About
-          const SectionHeader('About', icon: Icons.info_outline_rounded),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.gap, Tokens.pad * 1.5, Tokens.pad * 2),
-            child: DecoratedBox(
-              decoration: BoxDecoration(color: t.colorScheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(ShowBoStyle.of(context).radius)),
-              child: Padding(
-                padding: const EdgeInsets.all(Tokens.pad * 1.5),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('ShowBo', style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.3)),
-                    _VersionTap(
-                      store: store,
-                      child: Text('Video Player · Version $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
-                    ),
-                    const SizedBox(height: Tokens.pad),
-                    Text(
-                      'A private media player. Everything stays on your device: no internet, no ads, no tracking.',
-                      style: t.textTheme.bodyMedium?.copyWith(height: 1.5, color: t.colorScheme.onSurface.withValues(alpha: 0.8)),
-                    ),
-                    const SizedBox(height: Tokens.pad * 1.5),
-                    const Divider(height: 1),
-                    const SizedBox(height: Tokens.pad),
-                    Text('CRAFTED BY', style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.6, color: t.colorScheme.onSurfaceVariant)),
-                    const SizedBox(height: 2),
-                    Text(
-                      'SuBHo',
-                      style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, color: t.colorScheme.primary),
-                    ),
-                    const SizedBox(height: Tokens.gap),
-                    ActionChip(
-                      avatar: const Icon(Icons.open_in_new_rounded, size: 16),
-                      label: const Text('Instagram · @subho.dev_86'),
-                      onPressed: () async {
-                        // The only thing here that leaves the app: your browser opens the page, ShowBo sends nothing.
-                        if (!await Device.openUrl('https://www.instagram.com/subho.dev_86/') && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No browser found to open the link.')));
-                        }
-                      },
-                    ),
-                  ],
+      // ---------------- Playback
+      const SectionHeader('Playback', icon: Icons.play_circle_outline_rounded),
+      toggle(S.resume, 'Continue where you left off', 'Every video, in folders and groups'),
+      toggle(S.autoplayNext, 'Play the next video automatically', 'Next in the same folder or group'),
+      ChoiceRow<int>(
+        label: 'Skip step',
+        value: store.get(S.skipSeconds),
+        options: const [(5, '5 s'), (10, '10 s'), (15, '15 s'), (30, '30 s'), (60, '60 s')],
+        onChanged: (v) => store.set(S.skipSeconds, v),
+      ),
+      SliderRow(
+        label: 'Starting speed',
+        value: store.get(S.defaultSpeed),
+        min: minSpeed,
+        max: maxSpeed,
+        divisions: 75,
+        fallback: 1,
+        format: formatSpeed,
+        onChanged: (v) => store.set(S.defaultSpeed, roundSpeed(v)),
+      ),
+      SliderRow(
+        label: 'Speed while holding',
+        value: store.get(S.holdSpeed),
+        min: 1.25,
+        max: maxSpeed,
+        divisions: 55,
+        fallback: 2,
+        format: formatSpeed,
+        onChanged: (v) => store.set(S.holdSpeed, roundSpeed(v)),
+      ),
+      toggle(S.askDeleteWhenDone, 'Offer to delete a video when it ends', 'Asks every time; nothing is deleted without your OK'),
+
+      if (Device.isDesktop) ...[
+        const SectionHeader('Mouse & keyboard', icon: Icons.mouse_outlined),
+        toggle(
+          S.gestures,
+          'Mouse gestures',
+          'Double-click for full screen. Hold the right half for fast playback. Drag sideways to seek, up or down for volume (and brightness on the left, where the screen allows)',
+        ),
+        const ListTile(
+          title: Text('Keyboard'),
+          subtitle: Text(
+            'Space: play or pause · ← →: skip · ↑ ↓: volume · F: full screen · C: subtitles · M: mute · , .: frame by frame · + − 0: zoom (or Ctrl + wheel) · Esc: leave full screen',
+          ),
+        ),
+      ] else ...[
+        const SectionHeader('Screen & gestures', icon: Icons.screen_rotation_rounded),
+        for (final (o, label, detail) in [
+          (VideoOrientation.auto, 'Match the video', 'Wide videos open in landscape, tall ones in portrait'),
+          (VideoOrientation.landscape, 'Always landscape', null),
+          (VideoOrientation.portrait, 'Always portrait', null),
+          (VideoOrientation.phone, 'Follow the phone', 'Uses your phone\'s auto-rotate setting'),
+        ])
+          RadioRow(label, store.get(S.orientation) == o, () => store.set(S.orientation, o), detail: detail),
+        toggle(
+          S.gestures,
+          'Gestures',
+          'Double-tap the sides to skip, the middle to pause. Hold the right side for fast playback. Swipe sideways to seek, up or down on the left for brightness and on the right for volume',
+        ),
+      ],
+
+      if (Device.isDesktop || isWide(context)) ...[
+        const SectionHeader('Desktop layout', icon: Icons.dashboard_customize_outlined),
+        DesktopLayoutOptions(store: store, header: false),
+      ],
+
+      // ---------------- Sound & music
+      const SectionHeader('Sound & music', icon: Icons.graphic_eq_rounded),
+      ListTile(
+        leading: const Icon(Icons.equalizer_rounded),
+        title: const Text('Equalizer'),
+        subtitle: Text(store.get(S.eqOn) ? '10 bands, 16 presets + yours, bass, treble, balance, width, mono' : 'Off'),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () => EqualizerSheet.show(context, store, () async {}), // applied when the next video or song opens
+      ),
+      ChoiceRow<VisualizerStyle>(
+        label: 'Music visualizer',
+        detail: 'Moves with the real sound of each song',
+        value: store.get(S.visualizer),
+        options: [for (final e in visualizerNames.entries) (e.key, e.value)],
+        onChanged: (v) => store.set(S.visualizer, v),
+      ),
+      ChoiceRow<CoverShape>(
+        label: 'Cover shape',
+        detail: 'The picture in the middle of Now playing',
+        value: store.get(S.coverShape),
+        options: [for (final e in coverShapeNames.entries) (e.key, e.value)],
+        onChanged: (v) => store.set(S.coverShape, v),
+      ),
+      ChoiceRow<MusicBackdrop>(
+        label: 'Song background',
+        detail: 'Behind the visualizer in Now playing',
+        value: store.get(S.musicBackdrop),
+        options: [for (final e in musicBackdropNames.entries) (e.key, e.value)],
+        onChanged: (v) => store.set(S.musicBackdrop, v),
+      ),
+      if (store.get(S.musicBackdrop) == MusicBackdrop.picture)
+        ListTile(
+          leading: const Icon(Icons.image_outlined),
+          title: const Text('Choose a picture'),
+          subtitle: Text(
+            store.get(S.musicBackdropPicture).isEmpty
+                ? 'None chosen yet: the blurred cover shows instead'
+                : 'A copy is kept inside ShowBo; your original is not touched',
+          ),
+          onTap: () => _pickMusicPicture(context),
+        ),
+      SwitchListTile(
+        title: const Text('Use my accent colour'),
+        subtitle: const Text('Paint every visualizer in your accent colour instead of its own'),
+        value: store.get(S.visualizerAccent),
+        onChanged: (v) => store.set(S.visualizerAccent, v),
+      ),
+      toggle(S.lightEffects, 'Light effects', 'Simpler glow at 30 frames a second, smoother on slower phones'),
+      SliderRow(
+        label: 'Visualizer intensity',
+        value: store.get(S.visualizerIntensity),
+        min: 0.4,
+        max: 2,
+        divisions: 16,
+        fallback: 1,
+        format: pct,
+        onChanged: (v) => store.set(S.visualizerIntensity, v),
+      ),
+
+      // ---------------- Subtitles
+      const SectionHeader('Subtitles', icon: Icons.closed_caption_outlined),
+      _SubtitlePreview(store: store),
+      SliderRow(
+        label: 'Size',
+        value: store.get(S.subtitleScale),
+        min: 0.5,
+        max: 2.5,
+        divisions: 20,
+        fallback: 1,
+        format: pct,
+        onChanged: (v) => store.set(S.subtitleScale, v),
+      ),
+      const ListTile(title: Text('Colour')),
+      ColorChooser(value: Color(store.get(S.subtitleColor)), presets: Tokens.subtitleColors, onChanged: (c) => store.set(S.subtitleColor, c.toARGB32())),
+      SliderRow(
+        label: 'Background',
+        value: store.get(S.subtitleBg),
+        min: 0,
+        max: 1,
+        divisions: 20,
+        fallback: 0.55,
+        format: pct,
+        onChanged: (v) => store.set(S.subtitleBg, v),
+      ),
+      SliderRow(
+        label: 'Height from bottom',
+        value: store.get(S.subtitleLift),
+        min: 0,
+        max: 85,
+        divisions: 85,
+        fallback: 4,
+        format: (v) => '${v.round()}%',
+        onChanged: (v) => store.set(S.subtitleLift, v),
+      ),
+      toggle(S.subtitleBold, 'Bold text'),
+
+      // ---------------- Privacy
+      const SectionHeader('Privacy', icon: Icons.shield_outlined),
+      const ListTile(
+        leading: Icon(Icons.wifi_off_rounded),
+        title: Text('No internet access'),
+        subtitle: Text('ShowBo has no permission to go online. Your history and groups stay on this device and are not backed up.'),
+      ),
+      toggle(S.history, 'Remember what I watch', 'Off = private mode: no progress or watched marks are saved'),
+      ListTile(
+        leading: const Icon(Icons.history_toggle_off_rounded),
+        title: const Text('Clear watch history'),
+        subtitle: const Text('Forget progress and watched marks. Groups are kept.'),
+        onTap: () async {
+          if (await confirm(context, 'Clear watch history?', 'Every video will start from the beginning and lose its watched mark.', 'Clear')) {
+            store.clearHistory();
+          }
+        },
+      ),
+
+      // ---------------- About
+      const SectionHeader('About', icon: Icons.info_outline_rounded),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.gap, Tokens.pad * 1.5, Tokens.pad * 2),
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: t.colorScheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(ShowBoStyle.of(context).radius)),
+          child: Padding(
+            padding: const EdgeInsets.all(Tokens.pad * 1.5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('ShowBo', style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.3)),
+                _VersionTap(
+                  store: store,
+                  child: Text('Video Player · Version $appVersion', style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
                 ),
-              ),
+                const SizedBox(height: Tokens.pad),
+                Text(
+                  'A private media player. Everything stays on your device: no internet, no ads, no tracking.',
+                  style: t.textTheme.bodyMedium?.copyWith(height: 1.5, color: t.colorScheme.onSurface.withValues(alpha: 0.8)),
+                ),
+                const SizedBox(height: Tokens.pad * 1.5),
+                _rule(t.colorScheme),
+                const SizedBox(height: Tokens.pad),
+                Text('CRAFTED BY', style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.6, color: t.colorScheme.onSurfaceVariant)),
+                const SizedBox(height: 2),
+                Text(
+                  'SuBHo',
+                  style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, color: t.colorScheme.primary),
+                ),
+                const SizedBox(height: Tokens.gap),
+                ActionChip(
+                  avatar: const Icon(Icons.open_in_new_rounded, size: 16),
+                  label: const Text('Instagram · @subho.dev_86'),
+                  onPressed: () async {
+                    // The only thing here that leaves the app: your browser opens the page, ShowBo sends nothing.
+                    if (!await Device.openUrl('https://www.instagram.com/subho.dev_86/') && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No browser found to open the link.')));
+                    }
+                  },
+                ),
+              ],
             ),
           ),
+        ),
+      ),
 
-          // ---------------- Developer (hidden until the version number is tapped 7 times)
-          if (store.get(S.devMode)) ...[
-            const SectionHeader('Developer', icon: Icons.code_rounded),
-            const Note('For finding out why a file misbehaves. Auto and the normal values are what ShowBo uses otherwise. Nothing here leaves your device.'),
-            toggle(S.devStats, 'Stats overlay', 'Codec, frame rate, bitrate, dropped frames, decoder and memory over the video, with a copy button'),
-            ChoiceRow<DecodeMode>(
-              label: 'Decoding',
-              detail: 'From the next video. Hardware skips the careful start and can freeze some 10-bit files; software uses far more of the processor.',
-              value: store.get(S.devDecoding),
-              options: const [(DecodeMode.auto, 'Auto'), (DecodeMode.hardware, 'Hardware'), (DecodeMode.software, 'Software')],
-              onChanged: (v) => store.set(S.devDecoding, v),
-            ),
-            ChoiceRow<double>(
-              label: 'Read ahead',
-              detail: 'How much of the file is read in advance. More rides out a slow disk; less saves memory.',
-              value: store.get(S.devReadAhead),
-              options: const [(16.0, '16 MB'), (32.0, '32 MB'), (64.0, '64 MB'), (128.0, '128 MB')],
-              onChanged: (v) => store.set(S.devReadAhead, v),
-            ),
-            ChoiceRow<int>(
-              label: 'Spare frames',
-              detail: 'Frames the graphics decoder keeps ready. Fewer saves memory on 4K but can drop frames.',
-              value: store.get(S.devSpareFrames),
-              options: const [(0, 'Normal'), (2, '2'), (3, '3'), (4, '4'), (6, '6')],
-              onChanged: (v) => store.set(S.devSpareFrames, v),
-            ),
-            toggle(S.devVerboseLog, 'Detailed engine log', 'Also keeps the engine\'s information messages. Applies the next time ShowBo starts'),
-            if (engine != null)
-              ListTile(
-                leading: const Icon(Icons.receipt_long_outlined),
-                title: const Text('Engine log'),
-                subtitle: const Text('The latest messages from the player engine, kept in memory only'),
-                onTap: () => _showLog(context),
-              ),
-            if (!Device.isDesktop)
-              ListTile(
-                leading: const Icon(Icons.history_rounded),
-                title: const Text('Why ShowBo last closed'),
-                subtitle: const Text('What Android recorded about the last few runs: a crash, running out of memory, or a normal close'),
-                onTap: () => _showExits(context),
-              ),
-            ListTile(
-              leading: const Icon(Icons.copy_rounded),
-              title: const Text('Copy settings backup'),
-              subtitle: const Text('Every setting as text, to keep or paste on another device. No videos or history.'),
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: store.exportSettings()));
-                _say(context, 'Settings copied');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.content_paste_rounded),
-              title: const Text('Paste settings backup'),
-              subtitle: const Text('Applies a backup you copied'),
-              onTap: () async {
-                final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-                final n = text == null ? null : store.importSettings(text);
-                if (context.mounted) _say(context, n == null ? 'The clipboard does not hold a ShowBo settings backup' : 'Applied $n settings');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.restart_alt_rounded),
-              title: const Text('Reset all settings'),
-              subtitle: const Text('Back to how ShowBo first looked. Your videos, history and groups stay.'),
-              onTap: () async {
-                if (await confirm(context, 'Reset all settings?', 'Every option goes back to its normal value.', 'Reset')) {
-                  store.reset([
-                    for (final s in S.all)
-                      if (s != S.devMode) s,
-                  ]);
-                }
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.visibility_off_outlined),
-              title: const Text('Hide developer settings'),
-              subtitle: const Text('Your choices here stop applying. Tap the version number 7 times to bring them back.'),
-              onTap: () => store.set(S.devMode, false),
-            ),
-          ],
-        ]);
-      },
-    );
+      // ---------------- Developer (hidden until the version number is tapped 7 times)
+      if (store.get(S.devMode)) ...[
+        const SectionHeader('Developer', icon: Icons.code_rounded),
+        const Note('For finding out why a file misbehaves. Auto and the normal values are what ShowBo uses otherwise. Nothing here leaves your device.'),
+        toggle(S.devStats, 'Stats overlay', 'Codec, frame rate, bitrate, dropped frames, decoder and memory over the video, with a copy button'),
+        ChoiceRow<DecodeMode>(
+          label: 'Decoding',
+          detail: 'From the next video. Hardware skips the careful start and can freeze some 10-bit files; software uses far more of the processor.',
+          value: store.get(S.devDecoding),
+          options: const [(DecodeMode.auto, 'Auto'), (DecodeMode.hardware, 'Hardware'), (DecodeMode.software, 'Software')],
+          onChanged: (v) => store.set(S.devDecoding, v),
+        ),
+        ChoiceRow<double>(
+          label: 'Read ahead',
+          detail: 'How much of the file is read in advance. More rides out a slow disk; less saves memory.',
+          value: store.get(S.devReadAhead),
+          options: const [(16.0, '16 MB'), (32.0, '32 MB'), (64.0, '64 MB'), (128.0, '128 MB')],
+          onChanged: (v) => store.set(S.devReadAhead, v),
+        ),
+        ChoiceRow<int>(
+          label: 'Spare frames',
+          detail: 'Frames the graphics decoder keeps ready. Fewer saves memory on 4K but can drop frames.',
+          value: store.get(S.devSpareFrames),
+          options: const [(0, 'Normal'), (2, '2'), (3, '3'), (4, '4'), (6, '6')],
+          onChanged: (v) => store.set(S.devSpareFrames, v),
+        ),
+        toggle(S.devVerboseLog, 'Detailed engine log', 'Also keeps the engine\'s information messages. Applies the next time ShowBo starts'),
+        if (engine != null)
+          ListTile(
+            leading: const Icon(Icons.receipt_long_outlined),
+            title: const Text('Engine log'),
+            subtitle: const Text('The latest messages from the player engine, kept in memory only'),
+            onTap: () => _showLog(context),
+          ),
+        if (!Device.isDesktop)
+          ListTile(
+            leading: const Icon(Icons.history_rounded),
+            title: const Text('Why ShowBo last closed'),
+            subtitle: const Text('What Android recorded about the last few runs: a crash, running out of memory, or a normal close'),
+            onTap: () => _showExits(context),
+          ),
+        ListTile(
+          leading: const Icon(Icons.copy_rounded),
+          title: const Text('Copy settings backup'),
+          subtitle: const Text('Every setting as text, to keep or paste on another device. No videos or history.'),
+          onTap: () {
+            Clipboard.setData(ClipboardData(text: store.exportSettings()));
+            _say(context, 'Settings copied');
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.content_paste_rounded),
+          title: const Text('Paste settings backup'),
+          subtitle: const Text('Applies a backup you copied'),
+          onTap: () async {
+            final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+            final n = text == null ? null : store.importSettings(text);
+            if (context.mounted) _say(context, n == null ? 'The clipboard does not hold a ShowBo settings backup' : 'Applied $n settings');
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.restart_alt_rounded),
+          title: const Text('Reset all settings'),
+          subtitle: const Text('Back to how ShowBo first looked. Your videos, history and groups stay.'),
+          onTap: () async {
+            if (await confirm(context, 'Reset all settings?', 'Every option goes back to its normal value.', 'Reset')) {
+              store.reset([
+                for (final s in S.all)
+                  if (s != S.devMode) s,
+              ]);
+            }
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.visibility_off_outlined),
+          title: const Text('Hide developer settings'),
+          subtitle: const Text('Your choices here stop applying. Tap the version number 7 times to bring them back.'),
+          onTap: () => store.set(S.devMode, false),
+        ),
+      ],
+    ];
   }
 
   /// Phone: collapsible sections. Large screen: sections down the left, the chosen section on the right.
   Widget _layout(BuildContext context, List<Widget> children) => isWide(context)
       ? _SectionedSettings(bottomPadding: bottomPadding, children: children)
-      : CollapsibleSettings(bottomPadding: bottomPadding, children: children);
+      : CategorySettings(
+          bottomPadding: bottomPadding,
+          children: children,
+          pageBuilder: (title, names) => ListenableBuilder(
+            listenable: store,
+            builder: (context, _) {
+              final all = _children(context), mine = <Widget>[];
+              var on = false;
+              for (final w in all) {
+                if (w is SectionHeader) on = names.contains(w.text);
+                if (on) mine.add(w);
+              }
+              return CategoryPage(title: title, children: mine, fresh: _children, listenable: store);
+            },
+          ),
+        );
 }
 
-/// Phone: each section is a header that folds its rows away. Opened, a section shows exactly the rows it always had.
+/// The one thin line between settings rows, so every list and card has the same strength.
+Widget _rule(ColorScheme cs, {double indent = 0}) => Divider(height: 1, indent: indent, color: cs.onSurface.withValues(alpha: .1));
+
+/// The groups on the phone's settings home: what they're called, what's in them, and which sections they hold.
+const _categories = <(String, IconData, String, List<String>)>[
+  ('Look', Icons.palette_outlined, 'Theme, colours, layout', ['Appearance']),
+  (
+    'Player',
+    Icons.play_circle_outline_rounded,
+    'Controls, gestures, screen',
+    ['Player controls', 'Playback', 'Mouse & keyboard', 'Screen & gestures', 'Desktop layout'],
+  ),
+  ('Sound and music', Icons.graphic_eq_rounded, 'Equalizer, volume, music screen', ['Sound & music']),
+  ('Subtitles', Icons.closed_caption_outlined, 'Size, colour, position', ['Subtitles']),
+  ('Privacy', Icons.shield_outlined, 'Everything stays on this phone', ['Privacy']),
+  ('About', Icons.info_outline_rounded, 'Version, who made it', ['About']),
+  ('Developer', Icons.code_rounded, 'For finding out why a file misbehaves', ['Developer']),
+];
+
+/// The title a row shows, so the search box can find it.
+String? _titleOf(Widget w) {
+  String? text(Widget? t) => t is Text ? t.data : null;
+  return switch (w) {
+    SwitchListTile() => text(w.title),
+    ListTile() => text(w.title),
+    ChoiceRow() => w.label,
+    PictureChoice() => w.label,
+    SliderRow() => w.label,
+    RadioRow() => w.label,
+    _ => null,
+  };
+}
+
+/// Phone: a short home (search and seven groups); each group opens its own page, with its sections folded under headers.
+class CategorySettings extends StatefulWidget {
+  const CategorySettings({super.key, required this.children, required this.pageBuilder, this.bottomPadding = 0});
+  final List<Widget> children;
+  final Widget Function(String title, List<String> sections) pageBuilder; // rebuilds with fresh rows when a setting changes
+  final double bottomPadding;
+  @override
+  State<CategorySettings> createState() => _CategorySettingsState();
+}
+
+class _CategorySettingsState extends State<CategorySettings> {
+  String _q = '';
+
+  List<(SectionHeader, List<Widget>)> get _sections {
+    final sections = <(SectionHeader, List<Widget>)>[];
+    for (final w in widget.children) {
+      if (w is SectionHeader) {
+        sections.add((w, []));
+      } else if (sections.isNotEmpty) {
+        sections.last.$2.add(w);
+      }
+    }
+    return sections;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme, t = Theme.of(context);
+    final have = {for (final (h, _) in _sections) h.text};
+    final q = _q.trim().toLowerCase();
+    final hits = <Widget>[];
+    if (q.isNotEmpty) {
+      for (final (h, rows) in _sections) {
+        for (final r in rows) {
+          final title = _titleOf(r);
+          if (title != null && title.toLowerCase().contains(q)) hits.add(r);
+        }
+      }
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.pad, Tokens.pad * 1.5, widget.bottomPadding),
+      children: [
+        TextField(
+          onChanged: (v) => setState(() => _q = v),
+          decoration: InputDecoration(
+            hintText: 'Search settings',
+            prefixIcon: const Icon(Icons.search_rounded),
+            filled: true,
+            fillColor: cs.surfaceContainerHigh,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm * 2), borderSide: BorderSide.none),
+            contentPadding: const EdgeInsets.symmetric(vertical: Tokens.pad),
+          ),
+        ),
+        const SizedBox(height: Tokens.pad),
+        if (q.isNotEmpty)
+          if (hits.isEmpty) const Note('Nothing matches that.') else ...hits
+        else
+          Material(
+            color: cs.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(ShowBoStyle.of(context).radius),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final (i, (name, icon, sub, sections)) in _categories.where((c) => c.$4.any(have.contains)).indexed) ...[
+                  if (i > 0) _rule(cs, indent: Tokens.pad * 5.5),
+                  ListTile(
+                    leading: DecoratedBox(
+                      decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
+                      child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 22)),
+                    ),
+                    title: Text(name, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    subtitle: Text(name == 'About' ? 'Version $appVersion' : sub),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => widget.pageBuilder(name, sections))),
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// One group's page: each section is a small heading over a card of rows. A long section shows its first few rows and folds the rest under "More options".
+class CategoryPage extends StatefulWidget {
+  const CategoryPage({super.key, required this.title, required this.children, required this.fresh, required this.listenable});
+  final String title;
+  final List<Widget> children; // the group's sections: headers and their rows
+  final List<Widget> Function(BuildContext) fresh; // every row as it is right now, so a row opened on its own stays up to date
+  final Listenable listenable;
+  @override
+  State<CategoryPage> createState() => _CategoryPageState();
+}
+
+class _CategoryPageState extends State<CategoryPage> {
+  static const _shown = 4; // rows a long section shows before "More options"
+  static const _everyday = {
+    'Play controls',
+    'Volume & brightness sliders',
+    'Volume up to 200%',
+    'Gestures',
+    'Rotation',
+    'Ask where to save pictures',
+    'Smaller screenshots (JPEG)',
+    'Remember what I watch',
+    'Equalizer',
+    'Use my accent colour',
+  };
+  static const _never = {'Privacy', 'About', 'Developer'}; // short or tool-like sections show every row
+  final _open = <String>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme, t = Theme.of(context);
+    final sections = <(SectionHeader, List<Widget>)>[];
+    for (final w in widget.children) {
+      if (w is SectionHeader) {
+        sections.add((w, []));
+      } else if (sections.isNotEmpty) {
+        sections.last.$2.add(w);
+      }
+    }
+    final radius = BorderRadius.circular(ShowBoStyle.of(context).radius);
+    Widget card(List<Widget> rows) => Material(
+      color: cs.surfaceContainerHigh,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: rows),
+    );
+    final bold = t.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600);
+    // A picker or slider becomes "name, what it is now, arrow"; tapping opens it on its own page.
+    Widget nav(String title, String? sub, Widget Function(BuildContext) find) => ListTile(
+      title: Text(title, style: bold),
+      subtitle: sub == null ? null : Text(sub),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ListenableBuilder(
+            listenable: widget.listenable,
+            builder: (c, _) => Scaffold(
+              appBar: AppBar(title: Text(title)),
+              body: ListView(children: [find(c)]),
+            ),
+          ),
+        ),
+      ),
+    );
+    String? nowOf(Widget w) {
+      final d = w as dynamic;
+      final o = (d.options as List).where((o) => (o as dynamic).$1 == d.value);
+      return o.isEmpty ? null : (o.first as dynamic).$2 as String;
+    }
+
+    Widget? find(BuildContext c, bool Function(Widget) test) => widget.fresh(c).where(test).firstOrNull;
+    // The rows of a section as tiles; consecutive radio buttons (the rotation choice) become one row.
+    List<(Widget, bool)> tiles(List<Widget> rows) {
+      final out = <(Widget, bool)>[];
+      for (var i = 0; i < rows.length; i++) {
+        final r = rows[i], title = _titleOf(r);
+        if (r is RadioRow) {
+          final group = <RadioRow>[];
+          while (i < rows.length && rows[i] is RadioRow) {
+            group.add(rows[i++] as RadioRow);
+          }
+          i--;
+          final labels = {for (final g in group) g.label}, name = labels.contains('Match the video') ? 'Rotation' : group.first.label;
+          out.add((
+            nav(
+              name,
+              group.where((g) => g.selected).firstOrNull?.label,
+              (c) => Column(
+                children: [
+                  for (final w in widget.fresh(c))
+                    if (w is RadioRow && labels.contains(w.label)) w,
+                ],
+              ),
+            ),
+            _everyday.contains(name),
+          ));
+        } else if (r is ChoiceRow || r is PictureChoice) {
+          out.add((nav(title!, nowOf(r), (c) => find(c, (w) => _titleOf(w) == title) ?? const SizedBox()), _everyday.contains(title)));
+        } else if (r is SliderRow) {
+          out.add((nav(title!, r.format(r.value), (c) => find(c, (w) => _titleOf(w) == title) ?? const SizedBox()), _everyday.contains(title)));
+        } else {
+          out.add((r, title != null && _everyday.contains(title)));
+        }
+      }
+      return out;
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, 0, Tokens.pad * 1.5, Tokens.pad * 3),
+        children: [
+          for (final (h, rows) in sections) ...[
+            if (sections.length > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(Tokens.gap, Tokens.pad * 1.5, 0, Tokens.gap),
+                child: Text(h.text.toUpperCase(), style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.4, color: cs.onSurfaceVariant)),
+              ),
+            if (sections.length == 1) const SizedBox(height: Tokens.gap),
+            Builder(
+              builder: (context) {
+                final all = _never.contains(h.text) ? [for (final r in rows) (r, true)] : tiles(rows);
+                final main = all.where((e) => e.$2).toList(), rest = all.where((e) => !e.$2).toList();
+                final first = main.isEmpty ? all.take(_shown).toList() : main;
+                final more = main.isEmpty ? all.skip(_shown).toList() : rest;
+                final open = _open.contains(h.text), fold = more.isNotEmpty;
+                final shown = [...first, if (open) ...more];
+                return card([
+                  for (final (i, e) in shown.indexed) ...[if (i > 0) _rule(cs), e.$1],
+                  if (fold) ...[
+                    if (shown.isNotEmpty) _rule(cs),
+                    ListTile(
+                      title: Text(open ? 'Fewer options' : 'More options', style: bold),
+                      subtitle: open ? null : Text('${more.length} more'),
+                      trailing: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+                      onTap: () => setState(() => open ? _open.remove(h.text) : _open.add(h.text)),
+                    ),
+                  ],
+                ]);
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Each section is a header that folds its rows away. Opened, a section shows exactly the rows it always had.
 /// Which sections are open is kept while the app runs, so changing a setting doesn't fold the list shut.
 class CollapsibleSettings extends StatefulWidget {
   const CollapsibleSettings({super.key, required this.children, this.bottomPadding = 0});

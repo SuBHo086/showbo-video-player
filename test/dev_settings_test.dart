@@ -147,14 +147,15 @@ Future<void> _settings(WidgetTester tester, AppStore store, {PlaybackEngine? eng
   await tester.pump(const Duration(milliseconds: 300));
 }
 
-Future<void> _openSection(WidgetTester tester, String header) async {
-  await tester.scrollUntilVisible(find.text(header), 300, scrollable: find.byType(Scrollable).first);
-  await tester.tap(find.text(header));
-  await tester.pump();
+/// Opens one group from the settings home (About, Developer, ...).
+Future<void> _openSection(WidgetTester tester, String group) async {
+  await tester.scrollUntilVisible(find.text(group), 300, scrollable: find.byType(Scrollable).first);
+  await tester.tap(find.text(group));
+  await tester.pump(const Duration(milliseconds: 500));
 }
 
 Future<void> _toVersion(WidgetTester tester) async {
-  await _openSection(tester, 'ABOUT');
+  await _openSection(tester, 'About');
   await tester.scrollUntilVisible(find.textContaining('Video Player ·'), 400, scrollable: find.byType(Scrollable).first);
 }
 
@@ -224,7 +225,7 @@ void main() {
   testWidgets('tapping the version number 7 times turns the developer settings on, fewer does not', (tester) async {
     final store = AppStore.memory();
     await _settings(tester, store);
-    expect(find.text('DEVELOPER'), findsNothing);
+    expect(find.text('Developer'), findsNothing);
     await _toVersion(tester);
     for (var i = 0; i < 6; i++) {
       await tester.tap(find.textContaining('Video Player ·'));
@@ -235,15 +236,16 @@ void main() {
     await tester.tap(find.textContaining('Video Player ·'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(store.get(S.devMode), isTrue);
-    await tester.scrollUntilVisible(find.text('DEVELOPER'), 400, scrollable: find.byType(Scrollable).first);
-    expect(find.text('DEVELOPER'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Developer'), findsOneWidget, reason: 'the group appears on the settings home');
     await _done(tester);
   });
 
   testWidgets('the developer rows change the settings, and Hide puts them away', (tester) async {
     final store = AppStore.memory()..set(S.devMode, true);
     await _settings(tester, store, engine: _Engine());
-    await _openSection(tester, 'DEVELOPER');
+    await _openSection(tester, 'Developer');
     Future<void> see(Finder f) => tester.scrollUntilVisible(f, 300, scrollable: find.byType(Scrollable).first);
     await see(find.text('Software'));
     await tester.tap(find.text('Software'));
