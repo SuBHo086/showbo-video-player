@@ -569,6 +569,7 @@ class MediaKitEngine extends PlaybackEngine {
           style: TextStyle(
             height: 1.4,
             fontSize: 32.0 * look.scale,
+            fontFamily: look.font,
             color: look.color,
             decoration: TextDecoration.none,
             fontWeight: look.bold ? FontWeight.w700 : FontWeight.normal,

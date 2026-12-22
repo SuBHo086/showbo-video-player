@@ -34,7 +34,7 @@ enum VideoFit { fit, fill, stretch }
 
 enum SkipAnimation { ripple, simple, arrows, pulse, off }
 
-enum VisualizerStyle { glow, ember, halo, wave, bars, nebula, fluid, aurora, particles, flare, drift, bloom, echo, off }
+enum VisualizerStyle { glow, ember, wave, nebula, fluid, aurora, flare, drift, echo, off }
 
 enum CoverShape { circle, cd, rounded }
 
@@ -71,6 +71,21 @@ class NumSetting extends Setting<double> {
   final double min, max;
   @override
   double? decode(Object? raw) => raw is num && raw >= min && raw <= max ? raw.toDouble() : null;
+}
+
+/// Fonts the device itself provides, so nothing is downloaded or bundled: (name, Android family, Windows family).
+enum SubtitleFont {
+  standard('Default', null, null),
+  serif('Serif', 'serif', 'Georgia'),
+  mono('Monospace', 'monospace', 'Consolas'),
+  condensed('Condensed', 'sans-serif-condensed', 'Arial Narrow'),
+  casual('Casual', 'casual', 'Comic Sans MS'),
+  handwriting('Handwriting', 'cursive', 'Segoe Script');
+
+  const SubtitleFont(this.label, this.android, this.windows);
+  final String label;
+  final String? android, windows;
+  String? get family => Platform.isWindows ? windows : android;
 }
 
 class EnumSetting<E extends Enum> extends Setting<E> {
@@ -156,6 +171,7 @@ abstract final class S {
   static const subtitleColor = IntSetting('subtitleColor', 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF);
   static const subtitleBg = NumSetting('subtitleBg', 0.55, 0, 1);
   static const subtitleBold = BoolSetting('subtitleBold', false);
+  static const subtitleFont = EnumSetting('subtitleFont', SubtitleFont.standard, SubtitleFont.values);
   static const subtitleLift = NumSetting('subtitleLift', 4, 0, 85); // % of screen height; the player's drag changes it too
 
   // Sound (shared by video and music). Only filters the bundled engine actually contains are used.
@@ -241,6 +257,7 @@ abstract final class S {
     subtitleColor,
     subtitleBg,
     subtitleBold,
+    subtitleFont,
     subtitleLift,
     eqOn,
     eq,

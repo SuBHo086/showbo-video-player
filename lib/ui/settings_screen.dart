@@ -142,15 +142,7 @@ class SettingsList extends StatelessWidget {
               (
                 b,
                 b == Backdrop.flat ? 'Flat' : b.name[0].toUpperCase() + b.name.substring(1),
-                b == Backdrop.flat
-                    ? themeSketch(DarkStyle.plum)
-                    : Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          DecoratedBox(decoration: Tokens.backdropDecoration(b, store.get(S.backdropAngle), 0)),
-                          DecoratedBox(decoration: Tokens.backdropGlowDecoration(b, store.get(S.backdropAngle), store.get(S.backdropGlow))),
-                        ],
-                      ),
+                BackdropSketch(b, angle: store.get(S.backdropAngle), glow: store.get(S.backdropGlow)),
               ),
           ],
           onChanged: (v) => store.set(S.backdrop, v),
@@ -468,6 +460,21 @@ class SettingsList extends StatelessWidget {
       // ---------------- Subtitles
       const SectionHeader('Subtitles', icon: Icons.closed_caption_outlined),
       _SubtitlePreview(store: store),
+      PictureChoice<SubtitleFont>(
+        label: 'Font',
+        value: store.get(S.subtitleFont),
+        options: [
+          for (final f in SubtitleFont.values)
+            (
+              f,
+              f.label,
+              Center(
+                child: Text('Aa Bb', style: TextStyle(fontSize: 26, fontFamily: f.family)),
+              ),
+            ),
+        ],
+        onChanged: (v) => store.set(S.subtitleFont, v),
+      ),
       SliderRow(
         label: 'Size',
         value: store.get(S.subtitleScale),
@@ -666,7 +673,7 @@ class SettingsList extends StatelessWidget {
                 if (w is SectionHeader) on = names.contains(w.text);
                 if (on) mine.add(w);
               }
-              return CategoryPage(title: title, children: mine, fresh: _children, listenable: store);
+              return CategoryPage(title: title, children: mine);
             },
           ),
         );
@@ -690,6 +697,80 @@ const _categories = <(String, IconData, String, List<String>)>[
   ('About', Icons.info_outline_rounded, 'Version, who made it', ['About']),
   ('Developer', Icons.code_rounded, 'For finding out why a file misbehaves', ['Developer']),
 ];
+
+/// Each group's own colour, from the accent presets.
+final _tints = <String, Color>{
+  for (final (name, i) in const [('Look', 7), ('Player', 0), ('Sound and music', 4), ('Subtitles', 2), ('Privacy', 3), ('About', 5), ('Developer', 6)])
+    name: Color(Tokens.accents[i]),
+};
+
+/// The picture beside a setting, chosen by a word in its name. Earlier words win.
+const _rowIcons = <(String, IconData)>[
+  ('font', Icons.font_download_outlined),
+  ('screenshot', Icons.photo_camera_outlined),
+  ('pictures', Icons.photo_camera_outlined),
+  ('rotation', Icons.screen_rotation_outlined),
+  ('volume', Icons.volume_up_outlined),
+  ('gesture', Icons.swipe_outlined),
+  ('play controls', Icons.play_circle_outline_rounded),
+  ('progress', Icons.linear_scale_rounded),
+  ('opacity', Icons.opacity_rounded),
+  ('blur', Icons.blur_on_rounded),
+  ('look', Icons.layers_outlined),
+  ('corner', Icons.rounded_corner_rounded),
+  ('button', Icons.radio_button_checked_rounded),
+  ('glow', Icons.auto_awesome_rounded),
+  ('gradient', Icons.gradient_rounded),
+  ('background', Icons.wallpaper_rounded),
+  ('doodle', Icons.draw_outlined),
+  ('accent', Icons.palette_outlined),
+  ('colour', Icons.palette_outlined),
+  ('dark', Icons.dark_mode_outlined),
+  ('mode', Icons.contrast_rounded),
+  ('motion', Icons.animation_rounded),
+  ('continue', Icons.restore_rounded),
+  ('next', Icons.skip_next_rounded),
+  ('skip', Icons.forward_10_rounded),
+  ('speed', Icons.speed_rounded),
+  ('equalizer', Icons.equalizer_rounded),
+  ('cover', Icons.album_outlined),
+  ('visual', Icons.graphic_eq_rounded),
+  ('music', Icons.music_note_outlined),
+  ('song', Icons.music_note_outlined),
+  ('size', Icons.format_size_rounded),
+  ('position', Icons.vertical_align_bottom_rounded),
+  ('height from', Icons.vertical_align_bottom_rounded),
+  ('bold', Icons.format_bold_rounded),
+  ('watch', Icons.history_rounded),
+];
+
+Widget _rowIcon(String title, Color tint, ColorScheme cs) {
+  final t = title.toLowerCase();
+  final icon = _rowIcons.where((e) => t.contains(e.$1)).firstOrNull?.$2 ?? Icons.tune_rounded;
+  return DecoratedBox(
+    decoration: BoxDecoration(color: tint.withValues(alpha: .16), borderRadius: BorderRadius.circular(Tokens.radiusSm + 3)),
+    child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 21, color: Color.lerp(tint, cs.onSurface, .2))),
+  );
+}
+
+/// A switch or plain row with its picture added, when it doesn't bring one of its own.
+Widget _withIcon(Widget r, Color tint, ColorScheme cs) => switch (r) {
+  SwitchListTile(secondary: null, title: Text(data: final title?)) => SwitchListTile(
+    secondary: _rowIcon(title, tint, cs),
+    title: r.title,
+    subtitle: r.subtitle,
+    value: r.value,
+    onChanged: r.onChanged,
+  ),
+  ListTile(leading: null, title: Text(data: final title?)) => ListTile(
+    leading: _rowIcon(title, tint, cs),
+    title: r.title,
+    subtitle: r.subtitle,
+    trailing: r.trailing,
+    onTap: r.onTap,
+  ),
+  _ => r,
+};
 
 /// The title a row shows, so the search box can find it.
 String? _titleOf(Widget w) {
@@ -737,7 +818,7 @@ class _CategorySettingsState extends State<CategorySettings> {
     final q = _q.trim().toLowerCase();
     final hits = <Widget>[];
     if (q.isNotEmpty) {
-      for (final (h, rows) in _sections) {
+      for (final (_, rows) in _sections) {
         for (final r in rows) {
           final title = _titleOf(r);
           if (title != null && title.toLowerCase().contains(q)) hits.add(r);
@@ -745,63 +826,63 @@ class _CategorySettingsState extends State<CategorySettings> {
       }
     }
     return ListView(
-      padding: EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.pad, Tokens.pad * 1.5, widget.bottomPadding),
+      padding: EdgeInsets.only(top: Tokens.pad, bottom: widget.bottomPadding),
       children: [
-        TextField(
-          onChanged: (v) => setState(() => _q = v),
-          decoration: InputDecoration(
-            hintText: 'Search settings',
-            prefixIcon: const Icon(Icons.search_rounded),
-            filled: true,
-            fillColor: cs.surfaceContainerHigh,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm * 2), borderSide: BorderSide.none),
-            contentPadding: const EdgeInsets.symmetric(vertical: Tokens.pad),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Tokens.pad),
+          child: TextField(
+            onChanged: (v) => setState(() => _q = v),
+            decoration: InputDecoration(
+              hintText: 'Search settings',
+              prefixIcon: const Icon(Icons.search_rounded),
+              filled: true,
+              fillColor: cs.surfaceContainerHigh,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm * 2), borderSide: BorderSide.none),
+              contentPadding: const EdgeInsets.symmetric(vertical: Tokens.pad),
+            ),
           ),
         ),
         const SizedBox(height: Tokens.pad),
         if (q.isNotEmpty)
           if (hits.isEmpty) const Note('Nothing matches that.') else ...hits
         else
-          Material(
-            color: cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(ShowBoStyle.of(context).radius),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                for (final (i, (name, icon, sub, sections)) in _categories.where((c) => c.$4.any(have.contains)).indexed) ...[
-                  if (i > 0) _rule(cs, indent: Tokens.pad * 5.5),
-                  ListTile(
-                    leading: DecoratedBox(
-                      decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
-                      child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 22)),
-                    ),
-                    title: Text(name, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                    subtitle: Text(name == 'About' ? 'Version $appVersion' : sub),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => widget.pageBuilder(name, sections))),
+          for (final (i, (name, icon, sub, sections)) in _categories.where((c) => c.$4.any(have.contains)).indexed) ...[
+            if (i > 0) _rule(cs, indent: Tokens.pad * 6.5),
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: Tokens.gap),
+              leading: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [_tints[name]!, Color.lerp(_tints[name], Tokens.plum, .35)!],
                   ),
-                ],
-              ],
+                  borderRadius: BorderRadius.circular(Tokens.pad + 2),
+                ),
+                child: SizedBox(width: 46, height: 46, child: Icon(icon, size: 23, color: Colors.white)),
+              ),
+              title: Text(name, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+              subtitle: Text(name == 'About' ? 'Version $appVersion' : sub),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => widget.pageBuilder(name, sections))),
             ),
-          ),
+          ],
       ],
     );
   }
 }
 
-/// One group's page: each section is a small heading over a card of rows. A long section shows its first few rows and folds the rest under "More options".
+/// One group's page: each section is a small heading over full-width rows; pickers and sliders drop down in place. Rows that don't fit the screen fold under "More options".
 class CategoryPage extends StatefulWidget {
-  const CategoryPage({super.key, required this.title, required this.children, required this.fresh, required this.listenable});
+  const CategoryPage({super.key, required this.title, required this.children});
   final String title;
   final List<Widget> children; // the group's sections: headers and their rows
-  final List<Widget> Function(BuildContext) fresh; // every row as it is right now, so a row opened on its own stays up to date
-  final Listenable listenable;
   @override
   State<CategoryPage> createState() => _CategoryPageState();
 }
 
 class _CategoryPageState extends State<CategoryPage> {
-  static const _shown = 4; // rows a long section shows before "More options"
+  static const _rowHeight = 72.0, _chrome = 170.0; // a closed drop-down, and the app bar plus heading above the rows
   static const _everyday = {
     'Play controls',
     'Volume & brightness sliders',
@@ -828,30 +909,32 @@ class _CategoryPageState extends State<CategoryPage> {
         sections.last.$2.add(w);
       }
     }
-    final radius = BorderRadius.circular(ShowBoStyle.of(context).radius);
-    Widget card(List<Widget> rows) => Material(
-      color: cs.surfaceContainerHigh,
-      borderRadius: radius,
-      clipBehavior: Clip.antiAlias,
-      child: Column(children: rows),
-    );
+    final st = ShowBoStyle.of(context);
+    final tint = _tints[widget.title] ?? cs.primary, accent = Color.lerp(tint, cs.onSurface, .2)!;
     final bold = t.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600);
-    // A picker or slider becomes "name, what it is now, arrow"; tapping opens it on its own page.
-    Widget nav(String title, String? sub, Widget Function(BuildContext) find) => ListTile(
-      title: Text(title, style: bold),
-      subtitle: sub == null ? null : Text(sub),
-      trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ListenableBuilder(
-            listenable: widget.listenable,
-            builder: (c, _) => Scaffold(
-              appBar: AppBar(title: Text(title)),
-              body: ListView(children: [find(c)]),
+    // A picker or slider becomes "name, what it is now" and drops down in place when tapped.
+    Widget drop(String section, String title, String? now, List<Widget> body) => ExpansionTile(
+      key: PageStorageKey('$section/$title'),
+      leading: _rowIcon(title, tint, cs),
+      title: Text(title),
+      subtitle: now == null
+          ? null
+          : Text(
+              now,
+              style: TextStyle(color: accent, fontWeight: FontWeight.w600),
             ),
-          ),
+      backgroundColor: cs.onSurface.withValues(alpha: .04),
+      shape: const Border(),
+      collapsedShape: const Border(),
+      expansionAnimationStyle: st.animate
+          ? const AnimationStyle(curve: Curves.easeInOutCubic, duration: Duration(milliseconds: 260))
+          : AnimationStyle.noAnimation,
+      children: [
+        PageStorage(
+          bucket: PageStorageBucket(),
+          child: Unlabelled(child: Column(children: body)),
         ),
-      ),
+      ], // own storage: the tile's open flag must not reach the scrollers inside
     );
     String? nowOf(Widget w) {
       final d = w as dynamic;
@@ -859,10 +942,9 @@ class _CategoryPageState extends State<CategoryPage> {
       return o.isEmpty ? null : (o.first as dynamic).$2 as String;
     }
 
-    Widget? find(BuildContext c, bool Function(Widget) test) => widget.fresh(c).where(test).firstOrNull;
-    // The rows of a section as tiles; consecutive radio buttons (the rotation choice) become one row.
-    List<(Widget, bool)> tiles(List<Widget> rows) {
-      final out = <(Widget, bool)>[];
+    // The rows of a section as (row, everyday, starts a new setting); consecutive radio buttons (rotation) become one drop-down.
+    List<(Widget, bool, bool)> tiles(String section, List<Widget> rows) {
+      final out = <(Widget, bool, bool)>[];
       for (var i = 0; i < rows.length; i++) {
         final r = rows[i], title = _titleOf(r);
         if (r is RadioRow) {
@@ -871,67 +953,89 @@ class _CategoryPageState extends State<CategoryPage> {
             group.add(rows[i++] as RadioRow);
           }
           i--;
-          final labels = {for (final g in group) g.label}, name = labels.contains('Match the video') ? 'Rotation' : group.first.label;
-          out.add((
-            nav(
-              name,
-              group.where((g) => g.selected).firstOrNull?.label,
-              (c) => Column(
-                children: [
-                  for (final w in widget.fresh(c))
-                    if (w is RadioRow && labels.contains(w.label)) w,
-                ],
-              ),
-            ),
-            _everyday.contains(name),
-          ));
-        } else if (r is ChoiceRow || r is PictureChoice) {
-          out.add((nav(title!, nowOf(r), (c) => find(c, (w) => _titleOf(w) == title) ?? const SizedBox()), _everyday.contains(title)));
-        } else if (r is SliderRow) {
-          out.add((nav(title!, r.format(r.value), (c) => find(c, (w) => _titleOf(w) == title) ?? const SizedBox()), _everyday.contains(title)));
+          final name = group.any((g) => g.label == 'Match the video') ? 'Rotation' : group.first.label;
+          out.add((drop(section, name, group.where((g) => g.selected).firstOrNull?.label, group), _everyday.contains(name), true));
+        } else if (r is ChoiceRow || r is PictureChoice || r is SliderRow) {
+          final now = r is SliderRow ? r.format(r.value) : nowOf(r);
+          out.add((drop(section, title!, now, [r]), _everyday.contains(title), true));
         } else {
-          out.add((r, title != null && _everyday.contains(title)));
+          out.add((r, title != null && _everyday.contains(title), title != null));
         }
       }
       return out;
     }
 
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, 0, Tokens.pad * 1.5, Tokens.pad * 3),
-        children: [
-          for (final (h, rows) in sections) ...[
-            if (sections.length > 1)
+    return PageScaffold(
+      appBar: AppBar(),
+      body: SliderTheme(
+        data: Theme.of(context).sliderTheme.copyWith(
+          trackHeight: 8,
+          activeTrackColor: tint,
+          thumbColor: Colors.white,
+          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 11, elevation: 3),
+          overlayColor: tint.withValues(alpha: .18),
+        ),
+        child: ListTileTheme.merge(
+          titleTextStyle: bold,
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: Tokens.pad * 3),
+            children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(Tokens.gap, Tokens.pad * 1.5, 0, Tokens.gap),
-                child: Text(h.text.toUpperCase(), style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.4, color: cs.onSurfaceVariant)),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, Tokens.pad),
+                child: Text(widget.title, style: t.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -.5)),
               ),
-            if (sections.length == 1) const SizedBox(height: Tokens.gap),
-            Builder(
-              builder: (context) {
-                final all = _never.contains(h.text) ? [for (final r in rows) (r, true)] : tiles(rows);
-                final main = all.where((e) => e.$2).toList(), rest = all.where((e) => !e.$2).toList();
-                final first = main.isEmpty ? all.take(_shown).toList() : main;
-                final more = main.isEmpty ? all.skip(_shown).toList() : rest;
-                final open = _open.contains(h.text), fold = more.isNotEmpty;
-                final shown = [...first, if (open) ...more];
-                return card([
-                  for (final (i, e) in shown.indexed) ...[if (i > 0) _rule(cs), e.$1],
-                  if (fold) ...[
-                    if (shown.isNotEmpty) _rule(cs),
-                    ListTile(
-                      title: Text(open ? 'Fewer options' : 'More options', style: bold),
-                      subtitle: open ? null : Text('${more.length} more'),
-                      trailing: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
-                      onTap: () => setState(() => open ? _open.remove(h.text) : _open.add(h.text)),
+              for (final (h, rows) in sections) ...[
+                if (sections.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, Tokens.pad * 1.5, 16, Tokens.gap),
+                    child: Row(
+                      children: [
+                        Text(
+                          h.text.toUpperCase(),
+                          style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.6, fontWeight: FontWeight.w700, color: accent),
+                        ),
+                        const SizedBox(width: Tokens.pad),
+                        Expanded(child: _rule(cs)),
+                      ],
                     ),
-                  ],
-                ]);
-              },
-            ),
-          ],
-        ],
+                  ),
+                if (sections.length == 1) const SizedBox(height: Tokens.gap),
+                Builder(
+                  builder: (context) {
+                    final all = _never.contains(h.text) ? [for (final r in rows) (r, true, _titleOf(r) != null)] : tiles(h.text, rows);
+                    final main = all.where((e) => e.$2).toList(), rest = all.where((e) => !e.$2).toList();
+                    // Fold only what doesn't fit the screen: fill it first, everyday settings at the top.
+                    final fits = ((MediaQuery.sizeOf(context).height - _chrome) / _rowHeight).floor().clamp(4, all.length + 4);
+                    final ordered = [...main, ...rest], cut = ordered.length <= fits + 1 ? ordered.length : fits;
+                    final first = ordered.take(cut).toList(), more = ordered.skip(cut).toList();
+                    final open = _open.contains(h.text), fold = more.isNotEmpty;
+                    final shown = [...first, if (open) ...more];
+                    return AnimatedSize(
+                      duration: st.fade,
+                      curve: Curves.easeInOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: Column(
+                        children: [
+                          for (final (i, e) in shown.indexed) ...[if (i > 0 && e.$3) _rule(cs, indent: Tokens.pad * 6), _withIcon(e.$1, tint, cs)],
+                          if (fold) ...[
+                            if (shown.isNotEmpty) _rule(cs),
+                            ListTile(
+                              leading: SizedBox(width: 40, child: Icon(Icons.more_horiz_rounded, color: cs.onSurfaceVariant)),
+                              title: Text(open ? 'Fewer options' : 'More options'),
+                              subtitle: open ? null : Text('${more.length} more'),
+                              trailing: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+                              onTap: () => setState(() => open ? _open.remove(h.text) : _open.add(h.text)),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1001,19 +1105,64 @@ class _SectionedSettings extends StatefulWidget {
 
 class _SectionedSettingsState extends State<_SectionedSettings> {
   int _at = 0;
+
+  /// A section's colour is that of the group it belongs to on the phone.
+  static Color _tintOf(String section) => _tints[_categories.firstWhere((c) => c.$4.contains(section), orElse: () => _categories.first).$1]!;
+
+  /// The section's rows as cards: each setting with whatever belongs under it (swatches, notes, the rest of its radio buttons).
+  static List<(List<Widget>, double)> _cards(List<Widget> rows) {
+    final out = <(List<Widget>, double)>[];
+    for (final r in rows) {
+      final title = _titleOf(r);
+      final joins = out.isNotEmpty && ((title == null && r is! DesktopLayoutOptions) || (r is RadioRow && out.last.$1.last is RadioRow));
+      // A rough height, only to keep the two columns about even.
+      final h = switch (r) {
+        PictureChoice() => 190.0,
+        ChoiceRow() => 60.0 + 52 * r.options.length,
+        SliderRow() => 100.0,
+        DesktopLayoutOptions() => 620.0,
+        RadioRow() => 56.0,
+        _ => 76.0,
+      };
+      if (joins) {
+        out.last = (out.last.$1..add(r), out.last.$2 + h);
+      } else {
+        out.add(([r], h));
+      }
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cs = Theme.of(context).colorScheme, t = Theme.of(context), st = ShowBoStyle.of(context);
     final sections = <(SectionHeader, List<Widget>)>[];
     for (final w in widget.children) {
       if (w is SectionHeader) {
-        sections.add((w, [w]));
+        sections.add((w, []));
       } else if (sections.isNotEmpty) {
         sections.last.$2.add(w);
       }
     }
     if (sections.isEmpty) return ListView(children: widget.children);
     final at = _at.clamp(0, sections.length - 1);
+    final (header, rows) = sections[at];
+    final tint = _tintOf(header.text);
+    Widget card((List<Widget>, double) c) => Padding(
+      padding: const EdgeInsets.only(bottom: Tokens.pad),
+      child: Material(
+        color: cs.surfaceContainerHigh.withValues(alpha: .86), // a little of the page background shows through
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(st.radius),
+          side: BorderSide(color: cs.onSurface.withValues(alpha: .07)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Tokens.gap),
+          child: Column(children: [for (final r in c.$1) _withIcon(r, tint, cs)]),
+        ),
+      ),
+    );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1026,12 +1175,22 @@ class _SectionedSettingsState extends State<_SectionedSettings> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: Tokens.gap / 2),
                   child: ListTile(
-                    dense: true,
                     selected: i == at,
-                    selectedTileColor: cs.primary.withValues(alpha: 0.14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm)),
-                    leading: Icon(h.icon ?? Icons.tune_rounded, size: 20),
-                    title: Text(h.text),
+                    selectedColor: cs.onSurface,
+                    selectedTileColor: _tintOf(h.text).withValues(alpha: 0.18),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm + 3)),
+                    leading: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: _tintOf(h.text).withValues(alpha: i == at ? 1 : .16),
+                        borderRadius: BorderRadius.circular(Tokens.radiusSm),
+                      ),
+                      child: SizedBox(
+                        width: 32,
+                        height: 32,
+                        child: Icon(h.icon ?? Icons.tune_rounded, size: 18, color: i == at ? Tokens.plum : _tintOf(h.text)),
+                      ),
+                    ),
+                    title: Text(h.text, style: TextStyle(fontWeight: i == at ? FontWeight.w700 : FontWeight.w500)),
                     onTap: () => setState(() => _at = i),
                   ),
                 ),
@@ -1039,16 +1198,44 @@ class _SectionedSettingsState extends State<_SectionedSettings> {
           ),
         ),
         Expanded(
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: ListView(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final cards = _cards(rows), two = box.maxWidth >= 860 && cards.length > 1;
+              final columns = [<Widget>[], <Widget>[]], heights = [0.0, 0.0];
+              for (final c in cards) {
+                final i = two && heights[1] < heights[0] ? 1 : 0;
+                columns[i].add(card(c));
+                heights[i] += c.$2;
+              }
+              return ListView(
                 key: ValueKey(at),
-                padding: EdgeInsets.only(bottom: widget.bottomPadding),
-                children: sections[at].$2,
-              ),
-            ),
+                padding: EdgeInsets.fromLTRB(Tokens.pad, 0, Tokens.pad * 2, widget.bottomPadding + Tokens.pad),
+                children: [
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1400),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: Tokens.pad),
+                            child: Text(header.text, style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                          ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: Column(children: columns[0])),
+                              if (two) ...[const SizedBox(width: Tokens.pad), Expanded(child: Column(children: columns[1]))],
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -1167,6 +1354,7 @@ class _SubtitlePreview extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 16 * store.get(S.subtitleScale),
+            fontFamily: store.get(S.subtitleFont).family,
             color: Color(store.get(S.subtitleColor)),
             fontWeight: store.get(S.subtitleBold) ? FontWeight.w700 : FontWeight.normal,
             backgroundColor: Color.fromRGBO(0, 0, 0, store.get(S.subtitleBg)),

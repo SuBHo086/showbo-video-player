@@ -15,7 +15,11 @@ class Glass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final st = ShowBoStyle.of(context);
-    final edge = st.look == PanelLook.frosted ? const BorderSide(color: Color(0x55FFFFFF)) : BorderSide.none;
+    final edge = switch (st.look) {
+      PanelLook.frosted => const BorderSide(color: Color(0x55FFFFFF)),
+      PanelLook.glass => const BorderSide(color: Color(0x2EFFFFFF)),
+      _ => BorderSide.none,
+    };
     final shape = circle ? StadiumBorder(side: edge) : RoundedRectangleBorder(borderRadius: BorderRadius.circular(st.radius), side: edge);
     final theme = Theme.of(context);
     Widget inner = Padding(padding: padding, child: child);
@@ -235,6 +239,14 @@ class RadioRow extends StatelessWidget {
 }
 
 /// A labelled row of segments for a small set of choices.
+/// Rows below this leave out their own name: the drop-down above them already shows it.
+class Unlabelled extends InheritedWidget {
+  const Unlabelled({super.key, required super.child});
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<Unlabelled>() != null;
+  @override
+  bool updateShouldNotify(Unlabelled oldWidget) => false;
+}
+
 class ChoiceRow<T> extends StatelessWidget {
   const ChoiceRow({super.key, required this.label, required this.value, required this.options, required this.onChanged, this.detail});
   final String label;
@@ -244,28 +256,64 @@ class ChoiceRow<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
   @override
   Widget build(BuildContext context) => ListTile(
-    title: Text(label),
+    title: Unlabelled.of(context) ? null : Text(label),
     subtitle: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (detail != null) Text(detail!),
         const SizedBox(height: Tokens.gap),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SegmentedButton<T>(
-            showSelectedIcon: false,
-            segments: [for (final (v, l) in options) ButtonSegment(value: v, label: Text(l))],
-            selected: {value},
-            onSelectionChanged: (s) => onChanged(s.first),
-          ),
-        ),
+        for (final (v, l) in options) OptionTile(label: l, selected: v == value, onTap: () => onChanged(v)),
       ],
     ),
   );
 }
 
+/// One choice as a full-width row: the chosen one is tinted and ticked. Every option is in view, nothing scrolls sideways.
+class OptionTile extends StatelessWidget {
+  const OptionTile({super.key, required this.label, required this.selected, required this.onTap});
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme, radius = BorderRadius.circular(Tokens.radiusSm + 3);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Padding(
+        padding: const EdgeInsets.only(top: Tokens.gap),
+        child: Material(
+          color: selected ? cs.primary.withValues(alpha: .16) : cs.onSurface.withValues(alpha: .05),
+          shape: RoundedRectangleBorder(
+            borderRadius: radius,
+            side: BorderSide(color: selected ? cs.primary : Colors.transparent, width: 1.5),
+          ),
+          child: InkWell(
+            borderRadius: radius,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Tokens.pad + 2, vertical: Tokens.pad),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(color: cs.onSurface, fontWeight: selected ? FontWeight.w700 : FontWeight.w400),
+                    ),
+                  ),
+                  Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined, size: 20, color: selected ? cs.primary : cs.outline),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A labelled slider with its value and a reset.
-class SliderRow extends StatelessWidget {
+class SliderRow extends StatefulWidget {
   const SliderRow({
     super.key,
     required this.label,
@@ -284,17 +332,55 @@ class SliderRow extends StatelessWidget {
   final ValueChanged<double> onChanged;
   final String Function(double) format;
   @override
-  Widget build(BuildContext context) => ListTile(
-    title: Row(
-      children: [
-        Expanded(child: Text(label)),
-        Text(format(value), style: TextStyle(color: Theme.of(context).colorScheme.primary)),
-        if (fallback != null && value != fallback)
-          IconButton(tooltip: 'Reset $label', icon: const Icon(Icons.restart_alt_rounded, size: 20), onPressed: () => onChanged(fallback!)),
-      ],
-    ),
-    subtitle: Slider(value: value.clamp(min, max), min: min, max: max, divisions: divisions, label: format(value), onChanged: onChanged),
-  );
+  State<SliderRow> createState() => _SliderRowState();
+}
+
+class _SliderRowState extends State<SliderRow> {
+  double? _drag; // where the finger is, while it's down: the thumb follows it, the setting takes the nearest step
+
+  double _step(double v) {
+    final n = widget.divisions, span = widget.max - widget.min;
+    if (n == null) return v;
+    return double.parse((widget.min + ((v - widget.min) / span * n).round() * span / n).toStringAsFixed(6));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SliderRow(:label, :value, :min, :max, :fallback, :format, :onChanged) = widget;
+    final reset = fallback != null && value != fallback
+        ? IconButton(tooltip: 'Reset $label', icon: const Icon(Icons.restart_alt_rounded, size: 20), onPressed: () => onChanged(fallback))
+        : null;
+    final slider = Slider(
+      value: (_drag ?? value).clamp(min, max),
+      min: min,
+      max: max,
+      onChanged: (v) {
+        setState(() => _drag = v);
+        if (_step(v) != widget.value) onChanged(_step(v));
+      },
+      onChangeEnd: (_) => setState(() => _drag = null),
+    );
+    if (Unlabelled.of(context)) {
+      return ListTile(
+        title: Row(
+          children: [
+            Expanded(child: slider),
+            ?reset,
+          ],
+        ),
+      );
+    }
+    return ListTile(
+      title: Row(
+        children: [
+          Expanded(child: Text(label)),
+          Text(format(value), style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+          ?reset,
+        ],
+      ),
+      subtitle: slider,
+    );
+  }
 }
 
 class Note extends StatelessWidget {

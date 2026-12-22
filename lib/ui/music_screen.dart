@@ -220,15 +220,24 @@ class _MusicTabState extends State<MusicTab> {
           child: Row(
             children: [
               Expanded(
-                child: SegmentedButton<_MusicView>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: _MusicView.songs, label: Text('Songs')),
-                    ButtonSegment(value: _MusicView.albums, label: Text('Albums')),
-                    ButtonSegment(value: _MusicView.artists, label: Text('Artists')),
+                child: Row(
+                  children: [
+                    for (final (v, name) in const [(_MusicView.songs, 'Songs'), (_MusicView.albums, 'Albums'), (_MusicView.artists, 'Artists')])
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: Tokens.gap),
+                          child: ChoiceChip(
+                            showCheckmark: false,
+                            label: SizedBox(
+                              width: double.infinity,
+                              child: Text(name, textAlign: TextAlign.center),
+                            ),
+                            selected: _view == v,
+                            onSelected: (_) => setState(() => _view = v),
+                          ),
+                        ),
+                      ),
                   ],
-                  selected: {_view},
-                  onSelectionChanged: (s) => setState(() => _view = s.first),
                 ),
               ),
               if (lib.songs.isNotEmpty) ...[
@@ -431,7 +440,7 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
                   song: song,
                   colors: colors,
                   mode: store.get(S.musicBackdrop),
-                  asset: visualizerScenes[style],
+                  style: style,
                   picture: store.get(S.musicBackdropPicture),
                   light: store.get(S.lightEffects),
                   plain: cs.surface,
@@ -691,9 +700,9 @@ class MusicBackdropView extends StatelessWidget {
     required this.light,
     required this.theme,
     required this.plain,
-    this.asset,
+    this.style = VisualizerStyle.off,
   });
-  final String? asset; // the picture that goes with the visualizer style, if it has one
+  final VisualizerStyle style; // picks the picture for "Style scene"
   final SongItem song;
   final List<Color> colors;
   final MusicBackdrop mode;
@@ -752,13 +761,15 @@ class MusicBackdropView extends StatelessWidget {
   Widget build(BuildContext context) => ClipRect(
     child: switch (mode) {
       MusicBackdrop.glow =>
-        asset == null || light
+        style == VisualizerStyle.off
             ? DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: RadialGradient(center: const Alignment(0, -.28), radius: .8, colors: [colors[2], const Color(0xFF08090F)]),
                 ),
               )
-            : Image.asset(asset!, fit: BoxFit.cover, gaplessPlayback: true),
+            : LayoutBuilder(
+                builder: (_, c) => Image.asset(visualizerScene(style, wide: c.maxWidth > c.maxHeight)!, fit: BoxFit.cover, gaplessPlayback: true),
+              ),
       MusicBackdrop.black => const ColoredBox(color: Colors.black),
       MusicBackdrop.cover => _photo,
       MusicBackdrop.blurred => _blurred(28),

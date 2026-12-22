@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, compute;
-import 'package:flutter/gestures.dart' show PointerScrollEvent, PointerDeviceKind, kPrimaryButton, kTouchSlop;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide Thumb;
 import 'package:flutter/services.dart';
 
@@ -13,6 +13,8 @@ import '../library/library.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
 import 'format.dart';
+import 'library_screen.dart' show Thumb;
+import 'settings_screen.dart' show SettingsList;
 import 'equalizer_sheet.dart';
 import 'library_screen.dart' show deleteVideos, Thumb;
 import 'speed_sheet.dart';
@@ -663,6 +665,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ],
     ),
   );
+
+  /// The app's settings over the player; the video waits, and carries on when you come back.
+  Future<void> _openSettings() async {
+    final was = e.playing;
+    if (was) e.playOrPause();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PageScaffold(
+          appBar: AppBar(title: const Text('Settings')),
+          body: SettingsList(store: store, engine: e),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (was && !e.playing) e.playOrPause();
+    _poke();
+  }
+
   void _tuning() => _openSheet((_) => _TuningSheet(engine: e, store: store, apply: _applyTuning));
 
   void _speed() {
@@ -687,10 +707,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _followVolume() {
-    if (!_ui || _drag != null) return;
+    // Not while the level is being set: a reading taken mid-drag is already old and would pull the bar back.
+    bool setting() => _pushing || (_keepGain?.isActive ?? false);
+    if (!_ui || _drag != null || setting()) return;
     Device.volume().then((v) {
       // The phone's volume moves in steps; ours is finer, so only a real change (a button press) moves the bar.
-      if (mounted && (v - math.min(_volume, 1)).abs() > 0.05) setState(() => _volume = v);
+      if (mounted && !setting() && (v - math.min(_volume, 1)).abs() > 0.05) setState(() => _volume = v);
     });
   }
 
@@ -802,6 +824,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       background: store.get(S.subtitleBg),
       bold: store.get(S.subtitleBold),
       lift: liftPct,
+      font: store.get(S.subtitleFont).family,
     );
     // While the controls are shown the subtitles slide up above them, and glide back when they go.
     final raise = _subRaise(liftPct);
@@ -814,7 +837,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
       VideoFit.stretch => BoxFit.fill,
     };
 
-    final topRow = Row(
+    final video = store.get(S.barLayout) == BarLayout.video; // the video-site look: flat controls straight on the picture
+    final muteButton = _Btn(
+      icon: e.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+      label: e.muted ? 'Sound on${Device.isDesktop ? ' (M)' : ''}' : 'Mute${Device.isDesktop ? ' (M)' : ''}',
+      onTap: () {
+        _toggleMute();
+        _poke();
+      },
+    );
+    final phoneVideo = video && !Device.isDesktop; // phones: title on top, big play in the middle, actions below the line
+    final desktopTop = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Glass(
@@ -822,8 +855,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
           child: _Btn(icon: Icons.arrow_back_rounded, label: 'Back to library', onTap: () => Navigator.of(context).maybePop()),
         ),
         const SizedBox(width: Tokens.pad),
+        // The title lives in the control panel, where it has the full width; the video-site look has no panel, so it goes up here.
         Expanded(
-          child: const SizedBox(), // the title lives in the control panel, where it has the full width
+          child: video
+              ? _OnPicture(
+                  child: _TitleBlock(title: item.name, engine: e),
+                )
+              : const SizedBox(),
         ),
         const SizedBox(width: Tokens.pad),
         Wrap(
@@ -853,11 +891,50 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ],
     );
 
+    final topRow = !phoneVideo
+        ? desktopTop
+        : _OnPicture(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _Btn(icon: Icons.keyboard_arrow_down_rounded, label: 'Back to library', onTap: () => Navigator.of(context).maybePop()),
+                const SizedBox(width: Tokens.gap),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: Tokens.gap),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Marquee(
+                          item.name,
+                          style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          item.folder,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                _Btn(icon: Icons.closed_caption_outlined, label: 'Audio & subtitles', onTap: _tracks),
+                _Btn(icon: Icons.settings_outlined, label: 'Settings', onTap: _openSettings),
+              ],
+            ),
+          );
+    void lock() {
+      setState(() => _locked = true);
+      _poke();
+    }
+
     final subsOn = e.subtitleId != null;
     final tools = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (e.subtitleTracks.isNotEmpty)
+        if (!phoneVideo && e.subtitleTracks.isNotEmpty)
           _Btn(
             icon: subsOn ? Icons.closed_caption_rounded : Icons.closed_caption_off_outlined,
             label: subsOn ? 'Turn subtitles off' : 'Turn subtitles on',
@@ -866,14 +943,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               _poke();
             },
           ),
-        _Btn(
-          icon: e.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-          label: e.muted ? 'Sound on${Device.isDesktop ? ' (M)' : ''}' : 'Mute${Device.isDesktop ? ' (M)' : ''}',
-          onTap: () {
-            _toggleMute();
-            _poke();
-          },
-        ),
+        if (!video) muteButton,
         _SpeedButton(rate: e.rate, onTap: _speed),
         _Btn(
           icon: Icons.aspect_ratio_rounded,
@@ -892,14 +962,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
             _poke();
           },
         ),
-        _Btn(
-          icon: Icons.lock_open_rounded,
-          label: 'Lock controls',
-          onTap: () {
-            setState(() => _locked = true);
-            _poke();
-          },
-        ),
+        if (phoneVideo) _Btn(icon: Icons.tune_rounded, label: 'Picture & sound', onTap: _tuning),
+        if (!phoneVideo) _Btn(icon: Icons.settings_outlined, label: 'Settings', onTap: _openSettings),
+        if (!phoneVideo)
+          _Btn(
+            icon: Icons.lock_open_rounded,
+            label: 'Lock controls',
+            onTap: () {
+              setState(() => _locked = true);
+              _poke();
+            },
+          ),
       ],
     );
 
@@ -908,6 +981,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       engine: e,
       store: store,
       large: large,
+      plain: video,
       onVideo: large || store.get(S.barLayout) == BarLayout.floating,
       onSkip: (f) {
         _skipBy(f);
@@ -939,12 +1013,29 @@ class _PlayerScreenState extends State<PlayerScreen> {
         title: item.name,
         narrow: !roomy,
         tools: tools,
+        lead: muteButton,
+        corner: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _Btn(icon: Icons.lock_open_rounded, label: 'Lock controls', onTap: lock),
+            _Btn(icon: Icons.screen_rotation_rounded, label: 'Rotate', onTap: _toggleRotate),
+          ],
+        ),
+        more: phoneVideo && _i < widget.items.length - 1
+            ? TextButton.icon(
+                onPressed: _upNext,
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                label: const Text('Up next'),
+                iconAlignment: IconAlignment.end,
+                icon: Thumb(item: widget.items[_i + 1], store: store, width: 52, badge: false),
+              )
+            : null,
         atTop: top,
         previewUri: item.uri,
       ),
     );
     // The Centre layout puts the play controls in the middle of the picture, between the side sliders.
-    final middle = centre ? Center(child: transportOf(large: true)) : const SizedBox();
+    final middle = centre || phoneVideo ? Center(child: transportOf(large: true)) : const SizedBox();
 
     // Computer: keys, mouse movement shows the controls (the pointer hides with them), wheel changes volume.
     return Focus(
@@ -1187,22 +1278,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
         if (sliders) ...[const SizedBox(width: Tokens.pad), volume],
       ],
     );
+    final full = store.get(S.barLayout) == BarLayout.video; // its progress line runs edge to edge, under the side sliders
     if (beside) {
       return Column(
         children: [
           if (!top) ...[topRow, const SizedBox(height: Tokens.pad)],
+          if (top && full) bar,
           Expanded(
             child: row(
               Column(
                 children: [
-                  if (top) bar,
+                  if (top && !full) bar,
                   Expanded(child: middle),
                   ?resume,
-                  if (!top) bar,
+                  if (!top && !full) bar,
                 ],
               ),
             ),
           ),
+          if (!top && full) bar,
           if (top) ...[const SizedBox(height: Tokens.pad), topRow],
         ],
       );
@@ -1212,12 +1306,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
         top ? bar : topRow,
         // Too narrow for play controls between the sliders: they go centred below them.
         Expanded(
-          child: Column(
-            children: [
-              Expanded(flex: 3, child: row(const SizedBox())),
-              Expanded(flex: 2, child: middle),
-            ],
-          ),
+          child: full
+              ? row(middle)
+              : Column(
+                  children: [
+                    Expanded(flex: 3, child: row(const SizedBox())),
+                    Expanded(flex: 2, child: middle),
+                  ],
+                ),
         ),
         ?resume,
         top ? topRow : bar,
@@ -1380,12 +1476,18 @@ class LevelBar extends StatelessWidget {
       );
       if (onChanged == null) return bar;
       return Center(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (d) => onChanged!(at(d.localPosition)),
-          onVerticalDragUpdate: vertical ? (d) => onChanged!(at(d.localPosition)) : null,
-          onHorizontalDragUpdate: vertical ? null : (d) => onChanged!(at(d.localPosition)),
-          child: bar,
+        // The bar follows the finger almost at once, not after the usual 18 px of travel.
+        child: MediaQuery(
+          data: MediaQuery.of(context).copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: 2)),
+          child: Builder(
+            builder: (context) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (d) => onChanged!(at(d.localPosition)),
+              onVerticalDragUpdate: vertical ? (d) => onChanged!(at(d.localPosition)) : null,
+              onHorizontalDragUpdate: vertical ? null : (d) => onChanged!(at(d.localPosition)),
+              child: bar,
+            ),
+          ),
         ),
       );
     },
@@ -1518,6 +1620,7 @@ class _Transport extends StatelessWidget {
     this.frames,
     this.large = false,
     this.onVideo = false,
+    this.plain = false,
   });
   final PlaybackEngine engine;
   final AppStore store;
@@ -1528,6 +1631,7 @@ class _Transport extends StatelessWidget {
   final Widget? frames;
   final bool large; // the Centre layout: bigger, in the middle of the picture
   final bool onVideo; // drawn straight on the picture (white) rather than on the panel
+  final bool plain; // video-site look: just previous, play and next
 
   @override
   Widget build(BuildContext context) {
@@ -1544,6 +1648,43 @@ class _Transport extends StatelessWidget {
     };
     Widget btn(IconData icon, String label, VoidCallback? onTap) =>
         IconButton(tooltip: label, iconSize: st.icon * scale, color: onVideo ? Colors.white : cs.onSurface, onPressed: onTap, icon: Icon(icon));
+    if (plain && large) {
+      Widget round(IconData icon, String label, VoidCallback? onTap, double size) => IconButton(
+        tooltip: label,
+        iconSize: size * .55,
+        color: Colors.white,
+        disabledColor: Colors.white38,
+        style: IconButton.styleFrom(backgroundColor: Colors.black45, disabledBackgroundColor: Colors.black26, fixedSize: Size.square(size)),
+        onPressed: onTap,
+        icon: Icon(icon),
+      );
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showPrevNext) round(Icons.skip_previous_rounded, 'Previous video', onPrev, st.playSize),
+          const SizedBox(width: Tokens.pad * 3),
+          round(e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, e.playing ? 'Pause' : 'Play', () {
+            e.playOrPause();
+            onUse();
+          }, st.playSize * 1.4),
+          const SizedBox(width: Tokens.pad * 3),
+          if (showPrevNext) round(Icons.skip_next_rounded, 'Next video', onNext, st.playSize),
+        ],
+      );
+    }
+    if (plain) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (onPrev != null) btn(Icons.skip_previous_rounded, 'Previous video', onPrev),
+          btn(e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, e.playing ? 'Pause' : 'Play', () {
+            e.playOrPause();
+            onUse();
+          }),
+          if (onNext != null) btn(Icons.skip_next_rounded, 'Next video', onNext),
+        ],
+      );
+    }
     final play = Padding(
       padding: EdgeInsets.symmetric(horizontal: Tokens.pad * scale),
       child: DecoratedBox(
@@ -1601,6 +1742,9 @@ class _StageBar extends StatelessWidget {
     required this.title,
     required this.narrow,
     required this.tools,
+    required this.lead,
+    required this.corner,
+    this.more,
     required this.atTop,
     this.previewUri,
   });
@@ -1611,6 +1755,9 @@ class _StageBar extends StatelessWidget {
   final String title;
   final bool narrow; // a phone held upright: the title gets its own line and the tools their own row
   final Widget tools;
+  final Widget corner; // phones, video-site look: lock and rotate beside the clock
+  final Widget? more; // ... and the way to the next video
+  final Widget lead; // the video-site look keeps mute on the left, by the clock
   final bool atTop; // the panel is at the top of the screen
   final String? previewUri; // the video, for pictures above the progress bar while seeking
 
@@ -1618,7 +1765,14 @@ class _StageBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = engine;
     final curved = store.get(S.progressStyle) == ProgressStyle.curved;
-    final timeline = PlayerTimeline(engine: e, store: store, onScrub: onUse, curved: curved, previewUri: previewUri);
+    final timeline = PlayerTimeline(
+      engine: e,
+      store: store,
+      onScrub: onUse,
+      curved: curved,
+      previewUri: previewUri,
+      bare: store.get(S.barLayout) == BarLayout.video,
+    );
     Widget panel(List<Widget> children) => ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: Tokens.barMaxWidth),
       child: Glass(
@@ -1638,7 +1792,7 @@ class _StageBar extends StatelessWidget {
           )
         : null;
     final info = narrow
-        ? tools
+        ? FittedBox(fit: BoxFit.scaleDown, child: tools)
         : Row(
             children: [
               Expanded(
@@ -1656,7 +1810,7 @@ class _StageBar extends StatelessWidget {
     return switch (store.get(S.barLayout)) {
       BarLayout.classic =>
         narrow
-            ? panel([?head, timeline, transport, tools])
+            ? panel([?head, timeline, transport, info])
             : panel([
                 timeline,
                 Row(
@@ -1684,46 +1838,102 @@ class _StageBar extends StatelessWidget {
         ],
       ),
       BarLayout.centre => panel([?head, timeline, info]), // the play controls sit in the middle of the picture
-      // Like a video site: the title in a pill, the bare timeline across the width, the controls in two pills under it.
-      BarLayout.video => ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: Tokens.barMaxWidth),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Glass(
-                circle: true,
-                padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5, vertical: Tokens.gap),
-                child: _TitleBlock(title: title, engine: e),
+      // Like a video site. PC: the line across the width, one flat row under it. Phone: time, the line, then a pill of actions.
+      BarLayout.video => _OnPicture(
+        child: Builder(
+          builder: (context) {
+            final clock = ValueListenableBuilder<Duration>(
+              valueListenable: e.position,
+              builder: (context, pos, _) {
+                final end = store.get(S.timeDisplay) == TimeDisplay.remaining ? '−${formatTime(e.duration - pos)}' : formatTime(e.duration);
+                return Text(
+                  '${formatTime(pos)} / $end',
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Colors.white, fontFeatures: const [FontFeature.tabularFigures()]),
+                );
+              },
+            );
+            Widget pill(Widget child) => DecoratedBox(
+              decoration: const ShapeDecoration(color: Colors.black45, shape: StadiumBorder()),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Tokens.gap),
+                child: child,
               ),
-            ),
-            timeline,
-            Row(
-              children: [
-                Flexible(
-                  child: FittedBox(child: Glass(circle: true, child: transport)),
-                ),
-                const Spacer(),
-                Flexible(
-                  flex: 2,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(child: Glass(circle: true, child: tools)),
-                  ),
-                ),
-              ],
-            ),
-          ],
+            );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: Device.isDesktop
+                  ? [
+                      timeline,
+                      Row(
+                        children: [
+                          transport,
+                          lead,
+                          clock,
+                          const SizedBox(width: Tokens.pad),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: FittedBox(fit: BoxFit.scaleDown, child: tools),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ]
+                  : [
+                      Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(left: Tokens.pad),
+                            child: clock,
+                          ),
+                          const Spacer(),
+                          corner,
+                        ],
+                      ),
+                      timeline,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: pill(Row(mainAxisSize: MainAxisSize.min, children: [lead, tools])),
+                              ),
+                            ),
+                          ),
+                          if (more != null) ...[const SizedBox(width: Tokens.gap), pill(more!)],
+                        ],
+                      ),
+                    ],
+            );
+          },
         ),
       ),
     };
   }
 }
 
+/// White icons and text for controls drawn straight on the picture, whatever the theme.
+class _OnPicture extends StatelessWidget {
+  const _OnPicture({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    return Theme(
+      data: t.copyWith(
+        colorScheme: t.colorScheme.copyWith(onSurface: Colors.white, onSurfaceVariant: Colors.white70),
+        sliderTheme: t.sliderTheme.copyWith(inactiveTrackColor: Colors.white30),
+      ),
+      child: child,
+    );
+  }
+}
+
 class PlayerTimeline extends StatefulWidget {
-  const PlayerTimeline({super.key, required this.engine, required this.store, required this.onScrub, required this.curved, this.previewUri});
+  const PlayerTimeline({super.key, required this.engine, required this.store, required this.onScrub, required this.curved, this.previewUri, this.bare = false});
+  final bool bare; // no clock under the bar (the caller shows the time itself)
   final PlaybackEngine engine;
   final AppStore store;
   final VoidCallback onScrub;
@@ -1937,16 +2147,17 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
                 ),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Tokens.gap),
-              child: Row(
-                children: [
-                  Text(formatTime(now), style: style),
-                  const Spacer(),
-                  Text(right, style: style),
-                ],
+            if (!widget.bare)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Tokens.gap),
+                child: Row(
+                  children: [
+                    Text(formatTime(now), style: style),
+                    const Spacer(),
+                    Text(right, style: style),
+                  ],
+                ),
               ),
-            ),
           ],
         );
       },

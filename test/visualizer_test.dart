@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +20,14 @@ class _Engine extends ChangeNotifier implements PlaybackEngine {
 }
 
 void main() {
+  test('every visualizer style has a wide and a tall picture', () {
+    for (final style in VisualizerStyle.values.where((s) => s != VisualizerStyle.off)) {
+      for (final wide in [true, false]) {
+        expect(File(visualizerScene(style, wide: wide)!).existsSync(), isTrue, reason: '$style wide: $wide');
+      }
+    }
+  });
+
   testWidgets('every visualizer style keeps animating while music plays', (tester) async {
     final data = SpectrumData(30, 32, Uint8List.fromList(List.generate(30 * 32 * 5, (i) => (i * 37) % 256)));
     for (final light in [false, true]) {

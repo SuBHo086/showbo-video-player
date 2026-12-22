@@ -156,7 +156,8 @@ class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
 
   factory ShowBoStyle.from(AppStore s, {required Color surface, required bool dark, required Color page, required Color ink}) => ShowBoStyle(
     glass: switch (s.get(S.panelLook)) {
-      PanelLook.glass => surface.withValues(alpha: s.get(S.glass)),
+      // On dark themes the glass stays see-through at every opacity (Solid is there for opaque); light ink needs the full value.
+      PanelLook.glass => surface.withValues(alpha: s.get(S.glass) * (dark ? 0.55 : 1)),
       PanelLook.solid => surface,
       PanelLook.clear => const Color(0x24000000),
       PanelLook.dark => const Color(0xFF0A0A0F).withValues(alpha: s.get(S.glass).clamp(0.45, 0.95)),

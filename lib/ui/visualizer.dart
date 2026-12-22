@@ -11,13 +11,9 @@ import '../store/app_store.dart';
 
 const coverShapeNames = {CoverShape.circle: 'Round', CoverShape.cd: 'CD (spins)', CoverShape.rounded: 'Rounded rectangle'};
 
-/// The moving picture behind each of the light styles (Settings → Song background → Style scene).
-const visualizerScenes = {
-  VisualizerStyle.flare: 'assets/backdrops/flare.webp',
-  VisualizerStyle.drift: 'assets/backdrops/drift.webp',
-  VisualizerStyle.bloom: 'assets/backdrops/bloom.webp',
-  VisualizerStyle.echo: 'assets/backdrops/echo.webp',
-};
+/// The picture behind a style (Settings → Song background → Style scene): a wide one and a tall one, named after the style.
+String? visualizerScene(VisualizerStyle s, {required bool wide}) =>
+    s == VisualizerStyle.off ? null : 'assets/backdrops/${s.name}-${wide ? 'wide' : 'tall'}.webp';
 
 const musicBackdropNames = {
   MusicBackdrop.glow: 'Style scene',
@@ -34,16 +30,12 @@ const musicBackdropNames = {
 const visualizerNames = {
   VisualizerStyle.glow: 'Glow',
   VisualizerStyle.ember: 'Ember',
-  VisualizerStyle.halo: 'Halo ring',
   VisualizerStyle.wave: 'Pulse wave',
-  VisualizerStyle.bars: 'Liquid bars',
   VisualizerStyle.nebula: 'Nebula',
   VisualizerStyle.fluid: 'Fluid',
   VisualizerStyle.aurora: 'Aurora',
-  VisualizerStyle.particles: 'Particles',
   VisualizerStyle.flare: 'Flare',
   VisualizerStyle.drift: 'Drift',
-  VisualizerStyle.bloom: 'Bloom',
   VisualizerStyle.echo: 'Echo',
   VisualizerStyle.off: 'Off',
 };
@@ -52,13 +44,10 @@ const visualizerNames = {
 const _palettes = <VisualizerStyle, List<int>>{
   VisualizerStyle.glow: [0xFFC9FF3A, 0xFF3F7A10, 0xFF0A1404, 0xFF7DFF2E],
   VisualizerStyle.ember: [0xFFFFB020, 0xFFC8300A, 0xFF150303, 0xFFFFF2B0],
-  VisualizerStyle.halo: [0xFFFF3AD0, 0xFF6A2CFF, 0xFF0A0618, 0xFFFFD6F6],
   VisualizerStyle.wave: [0xFF9FE8FF, 0xFF1B6A9A, 0xFF03090F, 0xFFE6FAFF],
-  VisualizerStyle.bars: [0xFFFFFFFF, 0xFF6A5A8A, 0xFF0B0810, 0xFFFFFFFF],
   VisualizerStyle.nebula: [0xFFFF6A8A, 0xFF5A3CFF, 0xFF08050F, 0xFF3CC8FF],
   VisualizerStyle.flare: [0xFFFFAB62, 0xFFFF4854, 0xFF31150E, 0xFFFFDF84],
   VisualizerStyle.drift: [0xFF6DE8FF, 0xFF14EDB3, 0xFF062638, 0xFF487AFF],
-  VisualizerStyle.bloom: [0xFFF6A3E6, 0xFF8272FF, 0xFF261335, 0xFFFF547C],
   VisualizerStyle.echo: [0xFFB3FA80, 0xFF20CFA5, 0xFF0B261F, 0xFFF7F984],
 };
 
@@ -73,16 +62,12 @@ List<Color> visualizerColors(VisualizerStyle s, Color accent, {required bool use
 const _artShare = {
   VisualizerStyle.glow: .17,
   VisualizerStyle.ember: .16,
-  VisualizerStyle.halo: .165,
   VisualizerStyle.wave: .15,
-  VisualizerStyle.bars: .15,
   VisualizerStyle.nebula: .17,
   VisualizerStyle.fluid: .17,
   VisualizerStyle.aurora: .19,
-  VisualizerStyle.particles: .18,
   VisualizerStyle.flare: .17,
   VisualizerStyle.drift: .15,
-  VisualizerStyle.bloom: .15,
   VisualizerStyle.echo: .15,
   VisualizerStyle.off: .26,
 };
@@ -123,7 +108,7 @@ class Visualizer extends StatefulWidget {
 }
 
 class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateMixin {
-  static const _n = 32, _ring = 40, _pN = 140, _dustN = 40, _waveN = 81, _echoes = 6;
+  static const _n = 32, _ring = 40, _dustN = 40, _waveN = 81, _echoes = 6;
   final _target = List<double>.filled(_n, 0);
   final _level = List<double>.filled(_n, 0);
   final _frame = ValueNotifier(0);
@@ -138,16 +123,12 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
   Offset _c = Offset.zero;
   double _u = 1, _artR = 1;
 
-  // Spring ring / bars: position and velocity per point, and falling peak caps for bars.
-  final _sp = Float32List(_ring), _sv = Float32List(_ring), _peak = Float32List(_ring);
+  // Spring ring: position and velocity per point.
+  final _sp = Float32List(_ring), _sv = Float32List(_ring);
   // Pulse wave echoes, newest first.
   final _wave = <Float32List>[];
   // Drifting dust: x, y (0–1), radius, speed.
   final _dx = Float32List(_dustN), _dy = Float32List(_dustN), _dr = Float32List(_dustN), _ds = Float32List(_dustN);
-  // Particles style: sparks thrown out from the cover.
-  final _pAngle = Float32List(_pN), _pDist = Float32List(_pN), _pSpeed = Float32List(_pN), _pSize = Float32List(_pN);
-  final _pBand = Int8List(_pN);
-
   @override
   void initState() {
     super.initState();
@@ -157,18 +138,7 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
       _dr[i] = .5 + _rnd.nextDouble() * 2;
       _ds[i] = .2 + _rnd.nextDouble() * .5;
     }
-    for (var i = 0; i < _pN; i++) {
-      _spawn(i, _rnd.nextDouble() * 0.9);
-    }
     _ticker = createTicker(_tick)..start(); // started here: a lazy field would never start
-  }
-
-  void _spawn(int i, [double extra = 0]) {
-    _pAngle[i] = _rnd.nextDouble() * math.pi * 2;
-    _pDist[i] = 0.58 + _rnd.nextDouble() * 0.08 + extra;
-    _pSpeed[i] = 0.25 + _rnd.nextDouble() * 0.8;
-    _pSize[i] = 1 + _rnd.nextDouble() * 2.5;
-    _pBand[i] = _rnd.nextInt(_n);
   }
 
   double band(double x) {
@@ -183,7 +153,6 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
       final a = (i / _ring * 4) % 1;
       return band(math.min(a, 1 - a) * 2 * .6) * (1 + .25 * math.sin(_t * 7 + i));
     }(),
-    VisualizerStyle.bars => band((i / (_ring - 1) - .5).abs() * 2 * .9),
     _ => 0,
   };
 
@@ -247,10 +216,6 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
         _sp[i] += _sv[i];
       }
     }
-    for (var i = 0; i < _ring; i++) {
-      _peak[i] = math.max(_peak[i] - .006 * k, math.max(0, _sp[i]));
-    }
-
     switch (widget.style) {
       case VisualizerStyle.wave:
         final w = Float32List(_waveN);
@@ -260,12 +225,6 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
         }
         _wave.insert(0, w);
         if (_wave.length > _echoes) _wave.removeLast();
-      case VisualizerStyle.particles:
-        for (var i = 0; i < _pN; i++) {
-          _pDist[i] += dt * _pSpeed[i] * (0.04 + _level[_pBand[i]] * 0.9 + _bass * 0.5);
-          _pAngle[i] += dt * (i.isEven ? 0.12 : -0.12) * (0.4 + _energy * 2);
-          if (_pDist[i] > 1.6) _spawn(i);
-        }
       default:
         break;
     }
@@ -302,7 +261,7 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
             child: RepaintBoundary(child: widget.background),
           ),
           if (widget.dim > 0) ColoredBox(color: Color.fromRGBO(0, 0, 0, widget.dim)),
-          RepaintBoundary(child: CustomPaint(painter: _Painter(this, widget.style, colors, _frame, front: false))),
+          RepaintBoundary(child: CustomPaint(painter: _Painter(this, widget.style, colors, _frame))),
           if (widget.showCover)
             Positioned(
               left: _c.dx - _artR,
@@ -327,10 +286,6 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
                 child: RepaintBoundary(child: widget.cover(_artR * 2)),
               ),
             ),
-          if (widget.style == VisualizerStyle.halo && widget.showCover)
-            RepaintBoundary(
-              child: IgnorePointer(child: CustomPaint(painter: _Painter(this, widget.style, colors, _frame, front: true))),
-            ),
         ],
       );
     },
@@ -338,11 +293,10 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
 }
 
 class _Painter extends CustomPainter {
-  _Painter(this.v, this.style, this.colors, Listenable repaint, {required this.front}) : super(repaint: repaint);
+  _Painter(this.v, this.style, this.colors, Listenable repaint) : super(repaint: repaint);
   final _VisualizerState v;
   final VisualizerStyle style;
   final List<Color> colors;
-  final bool front; // the halo ring's near half, drawn over the cover
 
   static const _add = BlendMode.plus;
 
@@ -385,30 +339,8 @@ class _Painter extends CustomPainter {
     ]);
   }
 
-  void _haloArc(Canvas canvas, double from) {
-    final r = v._artR / .9, s = 1 + v._bass * .1, u = v._u / 200;
-    final open = .16 + .16 * (.5 + .5 * math.sin(v._t * .35)); // the rings tip open and closed, like a planet turning
-    canvas.save();
-    canvas.translate(v._c.dx, v._c.dy);
-    canvas.rotate(-.3 + math.sin(v._t * .23) * .22);
-    for (final (k, scale, w, alpha) in [(0, 1.0, 1.0, .9), (1, 1.14, .5, .55), (2, 1.28, .35, .35)]) {
-      final rect = Rect.fromCenter(center: Offset.zero, width: r * 4 * s * scale, height: r * 4 * s * scale * open);
-      final lw = (1.5 + v._bass * 7) * u * w;
-      // Each ring is a run of arcs that travel round it, the rings turning in alternating directions and faster with the music.
-      final period = math.pi / 9, dash = period * .62, off = (v._phase * (k.isEven ? 1 : -1.3) * .6) % period;
-      final path = Path();
-      for (var a = from - period + off; a < from + math.pi; a += period) {
-        final st = math.max(a, from), en = math.min(a + dash, from + math.pi);
-        if (en > st) path.addArc(rect, st, en - st);
-      }
-      canvas.drawPath(path, _stroke(_glow(colors[0].withValues(alpha: .6 * alpha), 4 * u), lw * 2.2));
-      canvas.drawPath(path, _stroke(Paint()..color = colors[3].withValues(alpha: alpha), lw * .5));
-    }
-    canvas.restore();
-  }
-
-  /// The four light styles share one look: a diagonal gradient ink (deep, bright, glow), thin round-capped lines, no extra glow or dust.
-  static const lite = {VisualizerStyle.flare, VisualizerStyle.drift, VisualizerStyle.bloom, VisualizerStyle.echo};
+  /// The three light styles share one look: a diagonal gradient ink (deep, bright, glow), thin round-capped lines, no extra glow or dust.
+  static const lite = {VisualizerStyle.flare, VisualizerStyle.drift, VisualizerStyle.echo};
 
   double _b(int i) => v.band(i / 47); // 48 bands, bass to treble
 
@@ -461,21 +393,6 @@ class _Painter extends CustomPainter {
     }
   }
 
-  /// Bloom: twelve soft rings round the cover whose edges ripple and swell with the music.
-  void _bloom(Canvas canvas) {
-    final c = v._c, u = v._u, t = v._t, bass = _b(1), mid = _b(17), n = v.widget.light ? 80 : 120;
-    for (var j = 0; j < 12; j++) {
-      final k = j / 11, path = Path();
-      for (var i = 0; i <= n; i++) {
-        final a = 2 * math.pi * i / n;
-        final r = u * (.19 + .123 * k + (.048 + .049 * bass) * math.sin(3 * a + t + k * 3) + (.025 + .035 * mid) * math.cos(5 * a - t * 1.3 - k));
-        final p = c + Offset(r * math.cos(a), r * math.sin(a));
-        i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
-      }
-      canvas.drawPath(path..close(), _line(_ink(c, u, .4 + .6 * k), 1 + .65 * k));
-    }
-  }
-
   /// Echo: 48 bars mirrored about the middle, bass in the centre, each with a small cap above it.
   void _echo(Canvas canvas, Size size) {
     final c = v._c, u = v._u, pitch = size.width * .88 / 47, bars = Path(), caps = Path();
@@ -492,7 +409,6 @@ class _Painter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (front) return _haloArc(canvas, 0);
     if (style == VisualizerStyle.off) return;
     final c = v._c, u = v._u, ar = v._artR, b = v._bass, en = v._energy, px = u / 200;
 
@@ -544,8 +460,6 @@ class _Painter extends CustomPainter {
         for (final (col, amp, blur, alpha) in [(colors[1], 1.3, 14.0, .75), (colors[0], .91, 6.0, .55), (colors[3], .52, 2.0, .45)]) {
           canvas.drawPath(_blob(r * 1.1, amp), _glow(col.withValues(alpha: alpha), blur * px));
         }
-      case VisualizerStyle.halo:
-        _haloArc(canvas, math.pi); // far half, behind the cover
       case VisualizerStyle.wave:
         for (final (j, w) in v._wave.indexed.toList().reversed) {
           for (final m in const [1.0, -1.0]) {
@@ -563,17 +477,6 @@ class _Painter extends CustomPainter {
               ),
             );
           }
-        }
-      case VisualizerStyle.bars:
-        final n = v._sp.length, x0 = size.width * .06, bw = (size.width * .88) / n;
-        final bar = Paint()..color = colors[0].withValues(alpha: .9);
-        final cap = Paint()..color = colors[0].withValues(alpha: .7);
-        for (var i = 0; i < n; i++) {
-          final hh = 2 * px + math.max(0, v._sp[i]) * u * .4, x = x0 + i * bw;
-          canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(x, c.dy - hh, x + bw * .6, c.dy + hh), Radius.circular(bw * .3)), bar);
-          final ph = v._peak[i] * u * .4 + 6 * px;
-          canvas.drawRect(Rect.fromLTWH(x, c.dy - ph - 1.5 * px, bw * .6, 1.5 * px), cap);
-          canvas.drawRect(Rect.fromLTWH(x, c.dy + ph, bw * .6, 1.5 * px), cap);
         }
       case VisualizerStyle.nebula:
         final cols = [colors[0], colors[1], const Color(0xFFFFB36A), colors[3], colors[0]];
@@ -626,23 +529,10 @@ class _Painter extends CustomPainter {
           canvas.drawPath(path, _stroke(_glow(col.withValues(alpha: 0.18 + en * 0.3), 28 * px), u * 0.07 * (0.6 + en)));
           canvas.drawPath(path, _stroke(Paint()..color = col.withValues(alpha: 0.35 + en * 0.4), 2 * px));
         }
-      case VisualizerStyle.particles:
-        // Sparks thrown outward from the cover: each rides one frequency band and speeds up with it.
-        final half = ar / .58;
-        final dot = Paint()..blendMode = _add;
-        for (var i = 0; i < _VisualizerState._pN; i++) {
-          final d = v._pDist[i], lv = v._level[v._pBand[i]];
-          final fade = (1 - (d - 0.6)).clamp(0.0, 1.0);
-          if (fade <= 0) continue;
-          dot.color = Color.lerp(colors[0], colors[1], v._pBand[i] / 31)!.withValues(alpha: fade * (0.35 + lv * 0.65));
-          canvas.drawCircle(c + Offset(math.cos(v._pAngle[i]), math.sin(v._pAngle[i])) * d * half, v._pSize[i] * (1 + lv * 1.4) * px, dot);
-        }
       case VisualizerStyle.flare:
         _flare(canvas);
       case VisualizerStyle.drift:
         _drift(canvas, size);
-      case VisualizerStyle.bloom:
-        _bloom(canvas);
       case VisualizerStyle.echo:
         _echo(canvas, size);
       case VisualizerStyle.off:
@@ -651,5 +541,5 @@ class _Painter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Painter o) => o.style != style || o.colors[0] != colors[0] || o.front != front;
+  bool shouldRepaint(_Painter o) => o.style != style || o.colors[0] != colors[0];
 }

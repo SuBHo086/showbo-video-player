@@ -89,29 +89,26 @@ class EqualizerSheet extends StatelessWidget {
                   ignoring: !on,
                   child: Column(
                     children: [
-                      SizedBox(
-                        height: 44,
-                        child: ListView(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5),
+                        child: Wrap(
+                          spacing: Tokens.gap,
+                          runSpacing: Tokens.gap,
                           children: [
                             for (final p in all.entries)
-                              Padding(
-                                padding: const EdgeInsets.only(right: Tokens.gap),
-                                child: GestureDetector(
-                                  onLongPress: store.eqPresets.containsKey(p.key)
-                                      ? () async {
-                                          if (await confirm(context, 'Delete preset "${p.key}"?', 'Only the preset is removed.', 'Delete')) {
-                                            store.deleteEqPreset(p.key);
-                                          }
+                              GestureDetector(
+                                onLongPress: store.eqPresets.containsKey(p.key)
+                                    ? () async {
+                                        if (await confirm(context, 'Delete preset "${p.key}"?', 'Only the preset is removed.', 'Delete')) {
+                                          store.deleteEqPreset(p.key);
                                         }
-                                      : null,
-                                  child: ChoiceChip(
-                                    label: Text(p.key),
-                                    avatar: store.eqPresets.containsKey(p.key) ? const Icon(Icons.person_rounded, size: 16) : null,
-                                    selected: current == p.key,
-                                    onSelected: (_) => set(S.eq, p.value),
-                                  ),
+                                      }
+                                    : null,
+                                child: ChoiceChip(
+                                  label: Text(p.key),
+                                  avatar: store.eqPresets.containsKey(p.key) ? const Icon(Icons.person_rounded, size: 16) : null,
+                                  selected: current == p.key,
+                                  onSelected: (_) => set(S.eq, p.value),
                                 ),
                               ),
                           ],

@@ -15,12 +15,13 @@ class EngineTrack {
 /// How subtitles look; drawn by the app so every platform matches.
 @immutable
 class SubtitleLook {
-  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4});
+  const SubtitleLook({this.scale = 1, this.color = const Color(0xFFFFFFFF), this.background = 0.55, this.bold = false, this.lift = 4, this.font});
   final double scale;
   final Color color;
   final double background; // 0–1 opacity of the box behind the text
   final bool bold;
   final double lift; // % of the picture height above the bottom edge
+  final String? font; // a font the device already has; null is the default
 }
 
 /// Sound shaping for video and music. Built only from filters the bundled libmpv contains

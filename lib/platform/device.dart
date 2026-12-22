@@ -122,7 +122,9 @@ class SpectrumData {
 /// Bridge to the device ("showbo/device"): MainActivity.kt on Android, windows/runner/device_channel.cpp on Windows.
 class Device {
   /// A computer with a mouse and keyboard rather than a phone.
-  static bool get isDesktop => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  @visibleForTesting
+  static bool? pretendDesktop; // tests run on a PC; this lets them draw the phone screens
+  static bool get isDesktop => pretendDesktop ?? (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
   /// Whether the screen brightness can be changed here (many separate monitors can't). Phones always can.
   static Future<bool> brightnessSupported() async {

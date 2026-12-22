@@ -86,6 +86,8 @@ void main() {
   for (final layout in BarLayout.values) {
     for (final e in sizes.entries) {
       testWidgets('overlay draws its bottom panel: ${layout.name}, ${e.key}', (tester) async {
+        Device.pretendDesktop = e.key == 'desktop';
+        addTearDown(() => Device.pretendDesktop = null);
         tester.view.physicalSize = e.value;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
