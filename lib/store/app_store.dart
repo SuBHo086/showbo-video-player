@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -474,6 +475,10 @@ class AppStore extends ChangeNotifier {
 
   Future<void>? _saving;
   bool _dirty = false;
+  Timer? _retry;
+
+  /// True while the last save could not be written (disk full, file locked). The app shows this and keeps trying.
+  final saveFailed = ValueNotifier(false);
 
   /// Writes to a temp file then renames, so a crash mid-write can't corrupt saved data.
   Future<void> _save() async {
@@ -484,9 +489,18 @@ class AppStore extends ChangeNotifier {
     _saving = () async {
       while (_dirty) {
         _dirty = false;
-        final tmp = File('${f.path}.tmp');
-        await tmp.writeAsString(jsonEncode(toJson()), flush: true);
-        await tmp.rename(f.path);
+        try {
+          final tmp = File('${f.path}.tmp');
+          await tmp.writeAsString(jsonEncode(toJson()), flush: true);
+          await tmp.rename(f.path);
+          saveFailed.value = false;
+        } catch (_) {
+          // Everything is still in memory: the next change saves it all, or this retry does.
+          saveFailed.value = true;
+          _retry?.cancel();
+          _retry = Timer(const Duration(seconds: 10), _save);
+          break;
+        }
       }
     }();
     await _saving;
@@ -507,7 +521,10 @@ class AppStore extends ChangeNotifier {
   /// Returns true when this call finished the video.
   bool savePosition(String uri, Duration pos, Duration duration) {
     if (!get(S.history)) return false;
-    final finished = duration > Duration.zero && duration - pos < const Duration(seconds: 15);
+    // The last 15 seconds, or the last tenth of a short clip: a 12-second clip is not finished the moment it opens.
+    final tenth = duration ~/ 10;
+    final end = tenth < const Duration(seconds: 15) ? tenth : const Duration(seconds: 15);
+    final finished = duration > Duration.zero && duration - pos <= end;
     update(() {
       if (finished || pos < const Duration(seconds: 5)) {
         _positions.remove(uri);

@@ -297,16 +297,20 @@ class MainActivity : FlutterActivity() {
         pendingDelete = null
     }
 
+    /** File managers' recycle bins are hidden folders (".Trash" and the like), and Android's own bin renames files to ".trashed-…". Some phones still list what is in them, so deleted videos came back. */
+    private fun isHidden(path: String?) = path != null && "/." in path
+
     private fun queryVideos(): List<Map<String, Any?>> {
         val base = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val cols = arrayOf(
             MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.SIZE, MediaStore.Video.Media.BUCKET_DISPLAY_NAME, MediaStore.Video.Media.DATE_MODIFIED,
-            MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.HEIGHT, @Suppress("DEPRECATION") MediaStore.Video.Media.DATA,
         )
         val out = ArrayList<Map<String, Any?>>()
         contentResolver.query(base, cols, null, null, "${MediaStore.Video.Media.DATE_MODIFIED} DESC")?.use { c ->
             while (c.moveToNext()) {
+                if (isHidden(c.getString(8))) continue
                 val id = c.getLong(0)
                 out += mapOf(
                     "id" to id, "uri" to ContentUris.withAppendedId(base, id).toString(), "name" to c.getString(1),

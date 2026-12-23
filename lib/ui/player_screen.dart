@@ -54,7 +54,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   late int _i = widget.index;
   bool _ui = true, _gone = false, _sheet = false, _locked = false, _wasPlaying = false, _endHandled = false;
   bool? _rotate; // the rotate button's choice for this video: true landscape, false portrait
-  bool? _appliedLand = false; // sentinel: false≠null so the first apply always runs
+  bool? _appliedLand;
+  bool _landApplied = false; // nothing asked of the phone yet, so the first apply always runs
   Timer? _hide, _hintTimer, _resumeTimer, _volumeWatch;
   void Function(String, Duration)? _musicButtons; // whoever had the headset buttons before this screen
   bool? _mediaPlaying; // what the notification was last told
@@ -238,10 +239,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
       case 'seek':
         e.seek(position);
       case 'stop':
-        if (e.playing) e.playOrPause();
-        Device.mediaStop();
-        _mediaPlaying = null;
+        _closeMedia();
     }
+  }
+
+  /// The notification's Close: pause first, or the pause itself would bring the notification straight back.
+  Future<void> _closeMedia() async {
+    if (e.playing) await e.playOrPause();
+    if (!mounted) return;
+    _mediaPlaying = false; // it returns when the video plays again
+    Device.mediaStop();
   }
 
   void _tellMedia() {
@@ -289,7 +296,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           VideoOrientation.portrait => false,
           VideoOrientation.phone => null,
         };
-    if (land == _appliedLand) return;
+    if (_landApplied && land == _appliedLand) return;
+    _landApplied = true;
     _appliedLand = land;
     SystemChrome.setPreferredOrientations(switch (land) {
       true => [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
@@ -1038,7 +1046,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final middle = centre || phoneVideo ? Center(child: transportOf(large: true)) : const SizedBox();
 
     // Computer: keys, mouse movement shows the controls (the pointer hides with them), wheel changes volume.
-    return Focus(
+    final player = Focus(
       focusNode: _keys,
       autofocus: true,
       onKeyEvent: _onKey,
@@ -1232,6 +1240,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
           ),
         ),
       ),
+    );
+    return PopScope(
+      canPop: !_locked, // locked: an accidental Back must not close the video
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !mounted) return;
+        _poke();
+        _showHint(Icons.lock_rounded, 'Locked. Tap the lock to unlock.');
+      },
+      child: player,
     );
   }
 

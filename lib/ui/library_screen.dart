@@ -57,10 +57,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     super.initState();
     _life;
     lib.init();
+    store.saveFailed.addListener(_onSaveFailed);
     Device.onOpened(_playOpened);
     Device.takeOpened().then((f) {
       if (f != null) WidgetsBinding.instance.addPostFrameCallback((_) => _playOpened(f));
     });
+  }
+
+  void _onSaveFailed() {
+    if (!mounted || !store.saveFailed.value) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text("Couldn't save your latest changes. Check that the device has free space. ShowBo will keep trying.")));
   }
 
   /// A file opened from a file manager or Explorer: play it straight away, on top of whatever was showing.
@@ -92,6 +99,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void dispose() {
     _life.dispose();
+    store.saveFailed.removeListener(_onSaveFailed);
     _search.dispose();
     super.dispose();
   }
@@ -1243,7 +1251,9 @@ Future<bool> deleteVideos(BuildContext context, Library lib, List<VideoItem> ite
   final ok = await confirm(
     context,
     'Delete $what?',
-    trash
+    trash && Device.isDesktop
+        ? 'The file${items.length == 1 ? '' : 's'} will move to the Recycle Bin, where you can restore ${items.length == 1 ? 'it' : 'them'}. Windows asks first if a file is too big for the bin.'
+        : trash
         ? 'The file${items.length == 1 ? '' : 's'} will move to your phone\'s trash, where you can restore ${items.length == 1 ? 'it' : 'them'} for 30 days. Android will ask you to confirm.'
         : 'The file${items.length == 1 ? ' is' : 's are'} removed from this device permanently. This can\'t be undone.',
     'Delete',
@@ -1252,7 +1262,9 @@ Future<bool> deleteVideos(BuildContext context, Library lib, List<VideoItem> ite
   if (!ok) return false;
   final done = await lib.delete(items);
   if (context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(done ? (trash ? 'Moved to trash' : 'Deleted') : 'Nothing was deleted')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(done ? (trash ? (Device.isDesktop ? 'Moved to the Recycle Bin' : 'Moved to trash') : 'Deleted') : 'Nothing was deleted')),
+    );
   }
   return done;
 }

@@ -31,6 +31,23 @@ flutter build apk --release --split-per-abi   # Android
 flutter build windows --release               # Windows (Visual Studio C++ build tools, Developer Mode on)
 ```
 
+### Signing the Android app
+
+Release builds need your own key; without it they stop. Make it once, outside this folder, and keep a backup: if the key or its password is lost, existing users can never be updated.
+
+```
+keytool -genkeypair -v -keystore showbo-release.jks -alias showbo -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Then create `android/key.properties` (Git ignores it), with forward slashes in the path:
+
+```
+storeFile=C:/path/to/showbo-release.jks
+storePassword=...
+keyAlias=showbo
+keyPassword=...
+```
+
 The Windows installer is built from `windows/installer/showbo.iss` with [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ## How it's built

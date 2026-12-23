@@ -2,7 +2,7 @@
 ; Per-user install: no administrator prompt, Start menu entry, optional desktop shortcut, uninstall from Settings > Apps.
 ; Run `flutter build windows --release` first; the version below must match pubspec.yaml.
 
-#define AppVersion "0.8.20"
+#define AppVersion "0.8.21"
 #define Build "..\..\build\windows\x64\runner\Release"
 #define Crt "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT"
 

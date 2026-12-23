@@ -290,10 +290,10 @@ class MiniPlayer extends StatelessWidget {
                     children: [
                       Marquee(s.title, style: const TextStyle(fontWeight: FontWeight.w600)),
                       Text(
-                        s.artist,
+                        music.problem == null ? s.artist : "This song can't be played",
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+                        style: TextStyle(color: music.problem == null ? cs.onSurfaceVariant : cs.error, fontSize: 12),
                       ),
                     ],
                   ),
@@ -488,7 +488,21 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
                   Expanded(
                     child: _lyrics ? LyricsView(music: m, onLoadFile: _loadLyricsFile) : const SizedBox(),
                   ),
-                  if (style != VisualizerStyle.off && !_lyrics && (m.analysing || m.spectrum == null))
+                  if (m.problem != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 2),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          "This song can't be played. ${m.problem}",
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: cs.error),
+                        ),
+                      ),
+                    )
+                  else if (style != VisualizerStyle.off && !_lyrics && (m.analysing || m.spectrum == null))
                     Text(
                       m.analysing ? 'Reading the music for the visualizer…' : "The visualizer can't read this song's format.",
                       style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),

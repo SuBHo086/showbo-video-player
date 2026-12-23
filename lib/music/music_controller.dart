@@ -27,6 +27,9 @@ class MusicController extends ChangeNotifier {
   bool analysing = false;
   Lyrics? lyrics;
 
+  /// Why the current song isn't playing; null while it is fine.
+  String? problem;
+
   bool get active => _active;
   SongItem? get song => _active ? _songs[_order[_pos]] : null;
   List<SongItem> get upNext => [for (var k = _pos; k < _order.length; k++) _songs[_order[k]]];
@@ -83,6 +86,7 @@ class MusicController extends ChangeNotifier {
     _lyricsTried = false;
     spectrum = null;
     lyrics = null;
+    problem = null;
     analysing = true;
     notifyListeners();
     await engine.open(Uri.parse(s.uri), title: s.title);
@@ -101,6 +105,11 @@ class MusicController extends ChangeNotifier {
   }
 
   void _onEngine() {
+    if (engine.error != null) {
+      problem = engine.error;
+    } else if (engine.position.value > Duration.zero) {
+      problem = null; // the engine recovered and the song is moving
+    }
     if (!engine.completed) _endHandled = false; // ready for the next ending (repeat one)
     if (engine.playing != _lastPlaying) {
       _lastPlaying = engine.playing;
