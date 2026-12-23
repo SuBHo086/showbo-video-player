@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
+// ignore: implementation_imports, media_kit has no public way to close the Android files it opens
+import 'package:media_kit/src/player/native/utils/android_content_uri_provider.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'codec_sniff.dart';
@@ -96,6 +98,7 @@ class MediaKitEngine extends PlaybackEngine {
 
   /// "Could not open codec." says nothing useful: name the track and its format when mpv told us which one failed.
   String _explain(String v) {
+    if (v.trim().isEmpty) return "This file can't be opened. It may have been moved or deleted."; // what a deleted file gives on Android
     if (!v.toLowerCase().contains('could not open codec')) return v;
     final t = _player.state.track;
     final codec = _failedKind == 'audio' ? t.audio.codec : t.video.codec;
@@ -287,6 +290,7 @@ class MediaKitEngine extends PlaybackEngine {
       _duration = Duration.zero;
       _audioDelay = _subtitleDelay = Duration.zero;
     });
+    await _letGo();
     // mpv keeps the second subtitle line from the previous file; the menu said "None" while it still showed one.
     await _np.setProperty('secondary-sid', 'no');
     _position.value = start ?? Duration.zero;
@@ -313,7 +317,26 @@ class MediaKitEngine extends PlaybackEngine {
     await _np.setProperty('audio-delay', '0');
     await _np.setProperty('sub-delay', '0');
     await setZoom(1, Offset.zero);
+    if (uri.isScheme('content')) _held = uri.toString();
     await _player.open(Media(uri.toString(), start: start));
+  }
+
+  String? _held; // the Android file media_kit has open
+  Future<void>? _letting;
+
+  /// media_kit never closes an Android file it opened, so a deleted video kept its space and still played until ShowBo was closed.
+  /// Stops the player, waits until mpv has finished with the file, then closes it. [open] waits for this, so a file is never closed in use.
+  Future<void> _letGo() {
+    final uri = _held;
+    if (uri == null) return _letting ?? Future.value();
+    _held = null;
+    return _letting = () async {
+      await _player.stop();
+      for (var i = 0; i < 50 && await _np.getProperty('idle-active') != 'yes'; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await AndroidContentUriProvider.closeFileDescriptor(uri);
+    }().whenComplete(() => _letting = null);
   }
 
   @override
@@ -406,7 +429,7 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Future<void> close() async {
-    await _player.stop();
+    await (_held == null ? _player.stop() : _letGo());
     _set(() {
       _hasMedia = false;
       _title = null;

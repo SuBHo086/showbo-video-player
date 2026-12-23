@@ -333,6 +333,11 @@ class Device {
     }
   }
 
+  /// Lets go of the video the seek preview was reading.
+  static Future<void> endPreview() async {
+    if (!isDesktop) await _ch.invokeMethod('endPreview');
+  }
+
   /// The whole soundtrack of a film measured like a song (up to 4 hours), for subtitle auto sync. Not cached.
   static Future<SpectrumData?> soundtrack(String uri) async {
     final m = await _ch.invokeMapMethod<String, Object?>('spectrum', {'uri': uri, 'long': true});

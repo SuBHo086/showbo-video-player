@@ -149,6 +149,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _owner = null;
       _save();
       e.close();
+      Device.endPreview();
       SystemChrome.setPreferredOrientations([]); // back to following the phone
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       Device.setBrightness(null);

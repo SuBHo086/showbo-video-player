@@ -65,6 +65,11 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(b) }
                     }
                 }
+                "endPreview" -> {
+                    // An open file keeps a deleted video's space in use.
+                    previewer.execute { preview?.second?.release(); preview = null }
+                    result.success(null)
+                }
                 "hasAccess" -> result.success(hasAccess(call.argument<String>("kind") ?: "video"))
                 "requestAccess" -> {
                     // One permission per request (videos or music), each from its own screen.
