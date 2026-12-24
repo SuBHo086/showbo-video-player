@@ -139,7 +139,7 @@ abstract final class S {
   static const autoHide = IntSetting('autoHide', 3, 0, 10); // seconds, 0 = never
   static const motion = EnumSetting('motion', Motion.smooth, Motion.values);
   static const sideSliders = BoolSetting('sideSliders', true);
-  static const volumeBoost = BoolSetting('volumeBoost', false);
+  static const volumeBoost = BoolSetting('volumeBoost', true);
   static const volumeGain = NumSetting('volumeGain', 1, 1, 2); // the last loudness above 100%, kept for the next video
   static const screenshotAsk = BoolSetting('screenshotAsk', false);
   static const screenshotJpeg = BoolSetting('screenshotJpeg', false);
@@ -335,13 +335,18 @@ class VideoGroup {
 class AppStore extends ChangeNotifier {
   AppStore._(this._file);
 
-  static const _version = 2;
+  static const _version = 3;
+
+  /// Every setting is saved, touched or not, so files from before version 3 all say "off" for 200% volume, then the default.
+  /// That "off" is skipped, once, so the new default reaches everyone.
+  static bool _outdated(Setting<Object> s, Object? version) => s == S.volumeBoost && (version is! int || version < 3);
   final File? _file; // null in tests: memory only
 
   final Map<String, Object> _values = {};
   final Map<String, int> _positions = {}; // uri -> ms
   final Map<String, int> _lastPlayed = {}; // uri -> epoch ms
   final Set<String> _watched = {};
+  final Map<String, Map<String, Object>> _choices = {}; // uri -> speed, tracks and sync picked while watching it
   final List<VideoGroup> groups = [];
 
   /// The user's own equalizer presets, by name.
@@ -395,7 +400,7 @@ class AppStore extends ChangeNotifier {
     var n = 0;
     update(() {
       for (final s in S.all) {
-        final v = s.decode(st[s.key]);
+        final v = _outdated(s, j is Map ? j['version'] : null) ? null : s.decode(st[s.key]);
         if (v != null) {
           _values[s.key] = v;
           n++;
@@ -421,7 +426,7 @@ class AppStore extends ChangeNotifier {
     if (j is! Map) return;
     if (j['settings'] case final Map st) {
       for (final s in S.all) {
-        final v = s.decode(st[s.key]);
+        final v = _outdated(s, j['version']) ? null : s.decode(st[s.key]);
         if (v != null) _values[s.key] = v;
       }
     }
@@ -435,6 +440,18 @@ class AppStore extends ChangeNotifier {
     ints(j['positions'], _positions);
     ints(j['lastPlayed'], _lastPlayed);
     if (j['watched'] case final List w) _watched.addAll(w.whereType<String>());
+    if (j['choices'] case final Map m) {
+      for (final MapEntry(key: uri, value: c) in m.entries) {
+        if (uri is! String || c is! Map) continue;
+        _choices[uri] = {
+          if (S.defaultSpeed.decode(c['speed']) case final double v) 'speed': v,
+          for (final k in const ['audio', 'sub', 'sub2'])
+            if (c[k] case final String v) k: v,
+          for (final k in const ['audioMs', 'subMs'])
+            if (c[k] case final int v) k: v,
+        };
+      }
+    }
     if (j['eqPresets'] case final Map p) {
       for (final e in p.entries) {
         final v = S.eq.decode(e.value);
@@ -461,6 +478,7 @@ class AppStore extends ChangeNotifier {
     'positions': _positions,
     'lastPlayed': _lastPlayed,
     'watched': _watched.toList(),
+    'choices': _choices,
     'groups': [
       for (final g in groups) {'id': g.id, 'name': g.name, 'uris': g.uris},
     ],
@@ -517,9 +535,12 @@ class AppStore extends ChangeNotifier {
   Duration? positionOf(String uri) => _positions[uri] == null ? null : Duration(milliseconds: _positions[uri]!);
   bool isWatched(String uri) => _watched.contains(uri);
 
+  /// What was picked while watching this video: 'speed', 'audio', 'sub' ('no' = off), 'sub2', 'audioMs', 'subMs'. Only what was saved.
+  Map<String, Object> choicesOf(String uri) => _choices[uri] ?? const {};
+
   /// Near the end counts as finished: the video is marked watched and the next open starts from the beginning.
-  /// Returns true when this call finished the video.
-  bool savePosition(String uri, Duration pos, Duration duration) {
+  /// Returns true when this call finished the video. [choices] replaces what [choicesOf] gives.
+  bool savePosition(String uri, Duration pos, Duration duration, {Map<String, Object>? choices}) {
     if (!get(S.history)) return false;
     // The last 15 seconds, or the last tenth of a short clip: a 12-second clip is not finished the moment it opens.
     final tenth = duration ~/ 10;
@@ -532,6 +553,7 @@ class AppStore extends ChangeNotifier {
         _positions[uri] = pos.inMilliseconds;
       }
       if (finished) _watched.add(uri);
+      if (choices != null) choices.isEmpty ? _choices.remove(uri) : _choices[uri] = choices;
       _lastPlayed[uri] = DateTime.now().millisecondsSinceEpoch;
     });
     return finished;
@@ -552,6 +574,7 @@ class AppStore extends ChangeNotifier {
   void clearHistory() => update(() {
     _positions.clear();
     _lastPlayed.clear();
+    _choices.clear();
     _watched.clear();
   });
 
@@ -560,6 +583,7 @@ class AppStore extends ChangeNotifier {
     for (final u in uris) {
       _positions.remove(u);
       _lastPlayed.remove(u);
+      _choices.remove(u);
       _watched.remove(u);
       lyrics.remove(u);
       for (final g in groups) {

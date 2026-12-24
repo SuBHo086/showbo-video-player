@@ -65,6 +65,24 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(b) }
                     }
                 }
+                "readBytes" -> {
+                    val uri = Uri.parse(call.argument<String>("uri")!!)
+                    val at = call.argument<Number>("at")!!.toLong()
+                    val buf = ByteArray(call.argument<Number>("length")!!.toInt())
+                    io.execute {
+                        val b = runCatching {
+                            contentResolver.openFileDescriptor(uri, "r")!!.use { fd ->
+                                java.io.FileInputStream(fd.fileDescriptor).use { s ->
+                                    if (at > 0) s.channel.position(at)
+                                    var n = 0
+                                    while (n < buf.size) { val r = s.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+                                    buf.copyOf(n)
+                                }
+                            }
+                        }.getOrNull()
+                        runOnUiThread { result.success(b) }
+                    }
+                }
                 "endPreview" -> {
                     // An open file keeps a deleted video's space in use.
                     previewer.execute { preview?.second?.release(); preview = null }

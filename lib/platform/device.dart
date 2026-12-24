@@ -143,6 +143,15 @@ class Device {
   static final _thumbs = <String, Future<Uint8List?>>{}; // insertion-ordered: oldest first
   static const _thumbLimit = 300; // ~15 KB each
 
+  /// Android only: up to [length] bytes of a content:// file from [at], or null if it can't be read.
+  static Future<Uint8List?> readBytes(String uri, int at, int length) async {
+    try {
+      return await _ch.invokeMethod<Uint8List>('readBytes', {'uri': uri, 'at': at, 'length': length});
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   /// The app's private folder for its own saved data.
   static Future<String> filesDir() async => (await _ch.invokeMethod<String>('filesDir'))!;
 

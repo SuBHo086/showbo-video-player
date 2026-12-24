@@ -516,11 +516,11 @@ class SettingsList extends StatelessWidget {
         title: Text('No internet access'),
         subtitle: Text('ShowBo has no permission to go online. Your history and groups stay on this device and are not backed up.'),
       ),
-      toggle(S.history, 'Remember what I watch', 'Off = private mode: no progress or watched marks are saved'),
+      toggle(S.history, 'Remember what I watch', 'Off = private mode: no progress, watched marks or choices like speed are saved'),
       ListTile(
         leading: const Icon(Icons.history_toggle_off_rounded),
         title: const Text('Clear watch history'),
-        subtitle: const Text('Forget progress and watched marks. Groups are kept.'),
+        subtitle: const Text('Forget progress, watched marks and choices like speed. Groups are kept.'),
         onTap: () async {
           if (await confirm(context, 'Clear watch history?', 'Every video will start from the beginning and lose its watched mark.', 'Clear')) {
             store.clearHistory();

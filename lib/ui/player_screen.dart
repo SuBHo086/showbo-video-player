@@ -99,6 +99,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _frames = false; // frame-by-frame mode replaces the play controls
   List<(Duration, Duration)>? _cues; // the added subtitle file's lines, for auto sync
   final _syncStatus = ValueNotifier<String?>(null);
+  bool _opened = false, _restoring = false, _restored = false; // this video's own choices: brought back once, saved only after that
 
   @override
   void initState() {
@@ -180,12 +181,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _pan = Offset.zero;
       _frames = false;
       _cues = null;
+      _opened = _restoring = _restored = false;
     });
     _syncStatus.value = null;
+    final uri = item.uri;
     final start = store.get(S.resume) ? store.positionOf(item.uri) : null;
     // Picture, sound and speed first: changing them once the video plays stutters and crackles.
     await _applyTuning();
-    await e.setRate(store.get(S.defaultSpeed));
+    await e.setRate(store.choicesOf(uri)['speed'] as double? ?? store.get(S.defaultSpeed));
     await e.setFrameMode(false);
     final dev = store.get(S.devMode); // the developer choices only count while developer settings are on
     e.setDeveloperOptions(
@@ -195,6 +198,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
     await e.open(Uri.parse(item.uri), title: item.name, start: start);
     if (!mounted) return;
+    if (item.uri == uri) _opened = true;
+    _restoreChoices();
     _mediaPlaying = null; // a new video: the notification gets its title
     _tellMedia();
     _applyOrientation();
@@ -217,8 +222,46 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await e.setSound(soundFrom(store));
   }
 
+  /// The tracks and sync picked last time, as soon as the engine has listed this file's tracks.
+  Future<void> _restoreChoices() async {
+    if (!_opened || _restoring || e.duration <= Duration.zero || (e.audioTracks.isEmpty && e.subtitleTracks.isEmpty)) return;
+    _restoring = true;
+    final uri = item.uri, c = store.choicesOf(uri);
+    bool has(List<EngineTrack> tracks, Object? id) => tracks.any((t) => t.id == id);
+    if (has(e.audioTracks, c['audio'])) await e.selectAudio(c['audio'] as String);
+    if (c['audioMs'] case final int ms) await e.setAudioDelay(Duration(milliseconds: ms));
+    if (c['sub'] == 'no') await e.selectSubtitle(null);
+    // A subtitle file added by hand is not in the video, so it is not here next time, nor is its sync.
+    if (has(e.subtitleTracks, c['sub'])) {
+      await e.selectSubtitle(c['sub'] as String);
+      if (c['subMs'] case final int ms) await e.setSubtitleDelay(Duration(milliseconds: ms));
+      if (has(e.subtitleTracks, c['sub2'])) await e.selectSecondarySubtitle(c['sub2'] as String);
+    }
+    if (mounted && item.uri == uri) _restored = true;
+  }
+
+  /// What to remember for this video. The usual speed is left out, so a new "Starting speed" still reaches it.
+  Map<String, Object> _choices() {
+    final speed = _holding ? _holdPrev : e.rate;
+    return {
+        if (!_restored) ...store.choicesOf(item.uri),
+        if (_restored) ...{
+          if (e.audioTracks.length > 1) 'audio': ?e.audioId,
+          if (e.audioDelay != Duration.zero) 'audioMs': e.audioDelay.inMilliseconds,
+          if (e.subtitleId case final String id) ...{
+            'sub': id,
+            'sub2': ?e.secondarySubtitleId,
+            if (e.subtitleDelay != Duration.zero) 'subMs': e.subtitleDelay.inMilliseconds,
+          } else if (e.subtitleTracks.isNotEmpty && e.audioId != null) // the engine has said what plays, so this really is "off"
+            'sub': 'no',
+        },
+      }
+      ..remove('speed')
+      ..addAll({if (speed != store.get(S.defaultSpeed)) 'speed': speed});
+  }
+
   void _save() {
-    if (e.duration > Duration.zero) store.savePosition(item.uri, e.position.value, e.duration);
+    if (e.duration > Duration.zero) store.savePosition(item.uri, e.position.value, e.duration, choices: _choices());
     _lastSave = DateTime.now();
   }
 
@@ -261,6 +304,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _onEngine() {
     if (!mounted) return;
     setState(() {});
+    _restoreChoices();
     _tellMedia();
     _applyOrientation();
     if (_wasPlaying && !e.playing) _save(); // paused

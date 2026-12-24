@@ -11,6 +11,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'codec_sniff.dart';
 import 'playback_engine.dart';
+import 'playlist_guard.dart';
 
 /// libmpv through media_kit.
 /// shortcut: media_kit for the Phase 2 spike; Phase 0 plans an in-house libmpv FFI adapter behind this same interface if media_kit's maintenance becomes a problem.
@@ -73,6 +74,7 @@ class MediaKitEngine extends PlaybackEngine {
         }),
       ),
       s.track.listen((_) => _syncTracks()),
+      s.audioParams.listen((_) => _syncTracks()), // the tracks can be listed before mpv has picked one
     ];
   }
 
@@ -288,9 +290,18 @@ class MediaKitEngine extends PlaybackEngine {
       _completed = false;
       _landscape = null;
       _duration = Duration.zero;
+      _audio = _subtitles = const []; // the last file's tracks
+      _audioId = _subtitleId = null;
       _audioDelay = _subtitleDelay = Duration.zero;
     });
     await _letGo();
+    if (await isNotMedia(uri)) {
+      if (_openUri != uri) return; // another file was opened meanwhile
+      _openUri = null; // nothing to retry
+      await _player.stop();
+      _set(() => _error = "This isn't a video or song. It's another kind of file, such as a playlist, so ShowBo didn't open it.");
+      return;
+    }
     // mpv keeps the second subtitle line from the previous file; the menu said "None" while it still showed one.
     await _np.setProperty('secondary-sid', 'no');
     _position.value = start ?? Duration.zero;

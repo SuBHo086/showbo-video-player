@@ -55,13 +55,13 @@ Release notes and earlier versions are on the [Releases page](https://github.com
 ### Video
 
 - Plays common formats, including MP4, MKV, MOV, AVI and WebM, with HEVC and AV1 support
-- Resumes where you stopped, with "Continue watching" and "Up next"
+- Resumes where you stopped, with the speed, audio track and subtitles you chose, plus "Continue watching" and "Up next"
 - Audio track and subtitle selection, including a second subtitle at the same time
 - Subtitle timing, font, size, colour and position controls
 - Custom playback speed, zoom, screen fit, rotation and control lock
 - Brightness, contrast, saturation, gamma and hue adjustment
 - Frame-by-frame stepping and screenshots
-- Optional volume boost up to 200%
+- Volume up to 200% for quiet videos, which you can turn off
 
 ### Music
 
