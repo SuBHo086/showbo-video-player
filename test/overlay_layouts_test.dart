@@ -9,8 +9,10 @@ import 'package:showbo/store/app_store.dart';
 import 'package:showbo/ui/player_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 
+import 'fake_engine_bits.dart';
+
 /// A player whose frame steps take a while, like decoding a frame backwards in a real file.
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   @override
   final ValueNotifier<Duration> position = ValueNotifier(const Duration(minutes: 1));
   @override
@@ -110,7 +112,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 300));
         }
         expect(tester.takeException(), isNull);
-        expect(find.byTooltip('Frame by frame'), findsWidgets, reason: 'the tools row is drawn');
+        expect(find.byTooltip('More'), findsWidgets, reason: 'the tools row is drawn');
         expect(find.byType(Slider), findsWidgets);
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(seconds: 10));

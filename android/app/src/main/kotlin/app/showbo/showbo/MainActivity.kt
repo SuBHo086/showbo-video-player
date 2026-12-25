@@ -4,9 +4,12 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.app.PictureInPictureParams
 import android.app.RecoverableSecurityException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.graphics.Bitmap
 import android.media.AudioManager
@@ -14,7 +17,9 @@ import android.media.MediaMetadataRetriever
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Rational
 import android.util.Size
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -33,6 +38,10 @@ class MainActivity : FlutterActivity() {
     private var pendingAccess: MethodChannel.Result? = null
     private var pendingKind = "video"
     private var pendingDelete: MethodChannel.Result? = null
+    private var pendingFolder: MethodChannel.Result? = null
+    private var pendingOwner: MethodChannel.Result? = null
+    private var pipOnLeave = false
+    private var pipShape = 16.0 / 9
     private var deleteUris: List<Uri> = emptyList()
     private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
@@ -217,6 +226,52 @@ class MainActivity : FlutterActivity() {
                     MediaService.stop(this)
                     result.success(null)
                 }
+                "enterPip" -> {
+                    pipShape = call.argument<Double>("shape") ?: pipShape
+                    result.success(enterPip())
+                }
+                "pipOnLeave" -> {
+                    pipOnLeave = call.argument<Boolean>("value") == true && hasPip()
+                    if (Build.VERSION.SDK_INT >= 31 && hasPip()) runCatching { setPictureInPictureParams(pipParams()) } // Android shrinks it by itself, smoothly
+                    result.success(null)
+                }
+                "share" -> result.success(share(call.argument<List<String>>("uris") ?: emptyList()))
+                "whereIs" -> {
+                    val uri = Uri.parse(call.argument<String>("uri")!!)
+                    io.execute {
+                        val m = runCatching { whereIs(uri) }.getOrNull()
+                        runOnUiThread { result.success(m) }
+                    }
+                }
+                "subtitlesBeside" -> {
+                    val uri = Uri.parse(call.argument<String>("uri")!!)
+                    io.execute {
+                        val l = runCatching { subtitlesBeside(uri) }.getOrDefault(emptyList())
+                        runOnUiThread { result.success(l) }
+                    }
+                }
+                "allowSubtitleFolder" -> {
+                    pendingFolder?.success(subtitleFolders().map(::folderName))
+                    pendingFolder = result
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    if (runCatching { @Suppress("DEPRECATION") startActivityForResult(i, REQUEST_FOLDER) }.isFailure) finishFolder()
+                }
+                "subtitleFolders" -> result.success(subtitleFolders().map(::folderName))
+                "forgetSubtitleFolder" -> {
+                    val name = call.argument<String>("name")
+                    for (u in subtitleFolders()) if (folderName(u) == name) contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    result.success(null)
+                }
+                "confirmOwner" -> {
+                    // The phone's own lock screen asks; ShowBo only hears yes or no.
+                    val keys = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    @Suppress("DEPRECATION") val ask = if (keys.isDeviceSecure) keys.createConfirmDeviceCredentialIntent("ShowBo", call.argument<String>("why")) else null
+                    if (ask == null) result.success("none") else {
+                        pendingOwner?.success("no")
+                        pendingOwner = result
+                        @Suppress("DEPRECATION") startActivityForResult(ask, REQUEST_OWNER)
+                    }
+                }
                 "moveToBack" -> result.success(moveTaskToBack(true)) // back on the home screen while music plays: keep playing
                 "deleteIsTrash" -> result.success(Build.VERSION.SDK_INT >= 30)
                 "delete" -> {
@@ -225,8 +280,10 @@ class MainActivity : FlutterActivity() {
                     deleteUris = call.argument<List<String>>("uris")!!.map(Uri::parse)
                     if (Build.VERSION.SDK_INT >= 30) {
                         // System trash: the phone shows its own confirmation and keeps the files restorable for 30 days.
-                        val req = MediaStore.createTrashRequest(contentResolver, deleteUris, true)
-                        @Suppress("DEPRECATION") startIntentSenderForResult(req.intentSender, REQUEST_DELETE, null, 0, 0, 0)
+                        runCatching {
+                            val req = MediaStore.createTrashRequest(contentResolver, deleteUris, true)
+                            @Suppress("DEPRECATION") startIntentSenderForResult(req.intentSender, REQUEST_DELETE, null, 0, 0, 0)
+                        }.onFailure { finishDelete(false) } // Android turned the request down (too many files at once, say): nothing was deleted
                     } else deleteLegacy()
                 }
                 else -> result.notImplemented()
@@ -296,6 +353,15 @@ class MainActivity : FlutterActivity() {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
             REQUEST_DELETE -> finishDelete(resultCode == RESULT_OK)
+            REQUEST_OWNER -> {
+                pendingOwner?.success(if (resultCode == RESULT_OK) "ok" else "no")
+                pendingOwner = null
+            }
+            REQUEST_FOLDER -> {
+                val tree = data?.data
+                if (resultCode == RESULT_OK && tree != null) runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                finishFolder()
+            }
             REQUEST_DELETE_29 -> if (resultCode == RESULT_OK) deleteLegacy() else finishDelete(false)
         }
     }
@@ -318,6 +384,97 @@ class MainActivity : FlutterActivity() {
     private fun finishDelete(ok: Boolean) {
         pendingDelete?.success(ok)
         pendingDelete = null
+    }
+
+    // ---- small window (picture-in-picture)
+    private fun hasPip() = Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun pipParams(): PictureInPictureParams {
+        val shape = pipShape.coerceIn(0.42, 2.39) // the limits Android accepts
+        val b = PictureInPictureParams.Builder().setAspectRatio(Rational((shape * 1000).toInt(), 1000))
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(pipOnLeave)
+        return b.build()
+    }
+
+    private fun enterPip() = hasPip() && runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (pipOnLeave && Build.VERSION.SDK_INT in 26..30) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(on: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(on, newConfig)
+        channel?.invokeMethod("pip", mapOf("on" to on))
+    }
+
+    /** The system's share window; the chosen app may read just these files. */
+    private fun share(uris: List<String>): Boolean {
+        val list = ArrayList(uris.map(Uri::parse).filter { it.scheme == "content" })
+        if (list.isEmpty()) return false
+        val i = Intent(if (list.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE)
+        if (list.size == 1) i.putExtra(Intent.EXTRA_STREAM, list[0]) else i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, list)
+        i.type = if (list.size == 1) contentResolver.getType(list[0]) ?: "video/*" else "*/*"
+        i.clipData = android.content.ClipData.newRawUri(null, list[0]).apply { for (u in list.drop(1)) addItem(android.content.ClipData.Item(u)) }
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return runCatching { startActivity(Intent.createChooser(i, null)) }.isSuccess
+    }
+
+    private fun whereIs(uri: Uri): Map<String, Any?>? {
+        @Suppress("DEPRECATION") val cols = arrayOf(MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.DATE_MODIFIED)
+        return contentResolver.query(uri, cols, null, null, null)?.use { c ->
+            if (c.moveToFirst()) mapOf("path" to (c.getString(0) ?: ""), "modified" to c.getLong(1)) else null
+        }
+    }
+
+    // ---- subtitle files next to a video
+    private fun subtitleFolders() = contentResolver.persistedUriPermissions.filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }.map { it.uri }
+
+    private fun folderName(tree: Uri) = DocumentsContract.getTreeDocumentId(tree).let { id -> id.substringAfter(':').ifEmpty { id.substringBefore(':') } }
+
+    private fun finishFolder() {
+        pendingFolder?.success(subtitleFolders().map(::folderName))
+        pendingFolder = null
+    }
+
+    /** "film.srt" and "film.en.srt" for "film.mp4": the plain name first. */
+    private fun isSubtitleOf(name: String, base: String): Boolean {
+        val dot = name.lastIndexOf('.')
+        if (dot < 0 || name.substring(dot + 1).lowercase() !in SUBTITLES) return false
+        val stem = name.substring(0, dot)
+        return stem.equals(base, true) || (stem.startsWith("$base.", true) && stem.length - base.length <= 12)
+    }
+
+    private fun subtitlesBeside(video: Uri): List<Map<String, Any>> {
+        val path = whereIs(video)?.get("path") as? String ?: return emptyList()
+        val folder = path.substringBeforeLast('/')
+        val base = path.substringAfterLast('/').substringBeforeLast('.')
+        if (Build.VERSION.SDK_INT < 29) {
+            return java.io.File(folder).listFiles().orEmpty().filter { it.length() <= MAX_SUBTITLE && isSubtitleOf(it.name, base) }
+                .sortedBy { it.name.length }.map { mapOf("name" to it.name, "bytes" to it.readBytes()) }
+        }
+        // The folder as Android's file picker names it: "primary:Movies/Film" or "1A2B-3C4D:Movies".
+        val inner = "/storage/emulated/0"
+        val id = when {
+            folder == inner || folder.startsWith("$inner/") -> "primary:" + folder.removePrefix(inner).trimStart('/')
+            folder.startsWith("/storage/") -> folder.removePrefix("/storage/").let { it.substringBefore('/') + ":" + it.substringAfter('/', "") }
+            else -> return emptyList()
+        }
+        val tree = subtitleFolders().firstOrNull {
+            val t = DocumentsContract.getTreeDocumentId(it)
+            id == t || id.startsWith("$t/") || (t.endsWith(":") && id.startsWith(t))
+        } ?: return emptyList()
+        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_SIZE)
+        val found = ArrayList<Pair<String, String>>()
+        contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1) ?: continue
+                if (isSubtitleOf(name, base) && c.getLong(2) <= MAX_SUBTITLE) found += c.getString(0) to name
+            }
+        }
+        return found.sortedBy { it.second.length }.mapNotNull { (doc, name) ->
+            contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, doc))?.use { mapOf("name" to name, "bytes" to it.readBytes()) }
+        }
     }
 
     /** File managers' recycle bins are hidden folders (".Trash" and the like), and Android's own bin renames files to ".trashed-…". Some phones still list what is in them, so deleted videos came back. */
@@ -385,5 +542,9 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_WRITE = 8
         private const val REQUEST_DELETE = 9
         private const val REQUEST_DELETE_29 = 10
+        private const val REQUEST_FOLDER = 11
+        private const val REQUEST_OWNER = 12
+        private val SUBTITLES = setOf("srt", "ass", "ssa", "vtt", "sub")
+        private const val MAX_SUBTITLE = 8_000_000L // bytes; real ones are far smaller
     }
 }

@@ -14,8 +14,10 @@ import 'package:showbo/ui/music_screen.dart';
 import 'package:showbo/ui/player_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 
+import 'fake_engine_bits.dart';
+
 /// Reports a pause a moment after it is asked for, like the real engine.
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   @override
   final ValueNotifier<Duration> position = ValueNotifier(Duration.zero);
   @override
@@ -117,7 +119,11 @@ void main() {
     addTearDown(t.view.reset);
     final e = _Engine(), nav = GlobalKey<NavigatorState>();
     await t.pumpWidget(MaterialApp(navigatorKey: nav, theme: Tokens.theme(Brightness.dark, s), home: const Text('home')));
-    nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => PlayerScreen(engine: e, store: s, library: Library(s), items: const [_video], index: 0)));
+    nav.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlayerScreen(engine: e, store: s, library: Library(s), items: const [_video], index: 0),
+      ),
+    );
     await t.pump();
     await t.pump(const Duration(seconds: 1));
     return e;
@@ -188,7 +194,12 @@ void main() {
 
   testWidgets('a song that cannot play says so, and the message goes once a song plays', (t) async {
     final s = AppStore.memory(), e = _Engine(), m = MusicController(e, s);
-    await t.pumpWidget(MaterialApp(theme: Tokens.theme(Brightness.dark, s), home: Scaffold(body: MiniPlayer(music: m))));
+    await t.pumpWidget(
+      MaterialApp(
+        theme: Tokens.theme(Brightness.dark, s),
+        home: Scaffold(body: MiniPlayer(music: m)),
+      ),
+    );
     await m.play(const [_song], 0);
     await t.pump();
     expect(find.text('Singer'), findsOneWidget);

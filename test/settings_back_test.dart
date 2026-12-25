@@ -10,8 +10,10 @@ import 'package:showbo/ui/library_screen.dart';
 import 'package:showbo/ui/search_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 
+import 'fake_engine_bits.dart';
+
 /// A player whose frame steps take a while, like decoding a frame backwards in a real file.
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   @override
   final ValueNotifier<Duration> position = ValueNotifier(const Duration(minutes: 1));
   @override

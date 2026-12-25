@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show Directory, Link;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -9,7 +10,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit/src/player/native/utils/android_content_uri_provider.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-import 'codec_sniff.dart';
+import '../platform/device.dart';
 import 'playback_engine.dart';
 import 'playlist_guard.dart';
 
@@ -17,7 +18,14 @@ import 'playlist_guard.dart';
 /// shortcut: media_kit for the Phase 2 spike; Phase 0 plans an in-house libmpv FFI adapter behind this same interface if media_kit's maintenance becomes a problem.
 class MediaKitEngine extends PlaybackEngine {
   /// [verboseLog] also keeps the engine's informational messages (decoder choices and so on); off, only warnings and errors.
-  MediaKitEngine({bool verboseLog = false}) : _player = Player(configuration: PlayerConfiguration(logLevel: verboseLog ? MPVLogLevel.info : MPVLogLevel.warn)) {
+  MediaKitEngine({bool verboseLog = false})
+    : _player = Player(
+        configuration: PlayerConfiguration(
+          logLevel: verboseLog ? MPVLogLevel.info : MPVLogLevel.warn,
+          // No network addresses, whatever a file names inside. playlist_guard.dart covers the playlists mpv reads itself.
+          protocolWhitelist: const ['file', 'data', 'crypto'],
+        ),
+      ) {
     final s = _player.stream;
     _subs = [
       s.log.listen((l) {
@@ -27,11 +35,11 @@ class MediaKitEngine extends PlaybackEngine {
       }),
       s.playing.listen((v) => _set(() => _playing = v)),
       s.buffering.listen(_onBuffering),
-      s.duration.listen((v) => _set(() => _duration = v)),
-      s.position.listen((v) {
-        _position.value = v;
-        _maybeSwitch(v);
+      s.duration.listen((v) {
+        _set(() => _duration = v);
+        if (v > Duration.zero) _readChapters();
       }),
+      s.position.listen((v) => _position.value = v),
       s.error.listen((v) {
         if (_retrySoftware(v)) return;
         v = _explain(v);
@@ -50,7 +58,6 @@ class MediaKitEngine extends PlaybackEngine {
         if (w <= 0 || h <= 0) return;
         _video = Size(w.toDouble(), h.toDouble());
         _fitOutput();
-        _pickDecoding(p.pixelformat);
         final turned = ((p.rotate ?? 0) ~/ 90).isOdd; // phone clips are often stored sideways with a rotate flag
         final land = turned ? h >= w : w >= h;
         if (land != _landscape) _set(() => _landscape = land);
@@ -69,6 +76,10 @@ class MediaKitEngine extends PlaybackEngine {
           _pictureSubs = {
             for (final x in t.subtitle)
               if (const ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'].contains(x.codec)) x.id,
+          };
+          _styledSubs = {
+            for (final x in t.subtitle)
+              if (const ['ass', 'ssa'].contains(x.codec)) x.id,
           };
           _syncTracks();
         }),
@@ -94,7 +105,8 @@ class MediaKitEngine extends PlaybackEngine {
     final uri = _openUri;
     if (_retriedSoft || uri == null || _decodeMode != DecodeMode.auto || _failedKind == 'audio' || !v.toLowerCase().contains('codec')) return false;
     _retriedSoft = true;
-    _np.setProperty('hwdec', 'no').then((_) => _player.open(Media(uri.toString(), start: _openStart)));
+    final turn = _turn;
+    _np.setProperty('hwdec', 'no').then((_) => turn == _turn ? _player.open(Media(uri.toString(), start: _openStart)) : null);
     return true;
   }
 
@@ -120,8 +132,6 @@ class MediaKitEngine extends PlaybackEngine {
   Size? _video, _shown;
   BoxFit _fit = BoxFit.contain;
   Timer? _sizeTimer;
-  static final _windows = defaultTargetPlatform == TargetPlatform.windows;
-  bool _decodingPicked = false;
   DecodeMode _decodeMode = DecodeMode.auto;
   int _readAheadMb = 32, _spareFrames = 0;
   String? _spareDefault; // the engine's own number of spare frames, read before the first change
@@ -177,25 +187,6 @@ class MediaKitEngine extends PlaybackEngine {
     return out;
   }
 
-  /// Windows: opening a file straight into copy-free decoding (the runner's fast path) stalls the picture
-  /// hand-over on 10-bit frames (HEVC Main10 from phones, most anime encodes) and freezes the window. Switching
-  /// in the first moments, while media_kit is still setting up the picture, crashed about 1 launch in 5. So a file
-  /// whose codec may be 10-bit (see [sniffFile]) opens copying frames and moves to copy-free once it has played a moment.
-  /// Measured on a Vega 8 APU: 4K 10-bit HEVC ~40% of a core instead of 60–120%, 1080p 10-bit ~25%.
-  void _pickDecoding(String? format) {
-    if (!_windows || _decodingPicked || format == null || format.isEmpty) return;
-    _decodingPicked = true;
-    _switchAfter = _position.value + const Duration(milliseconds: 1500);
-  }
-
-  Duration? _switchAfter;
-  void _maybeSwitch(Duration at) {
-    final after = _switchAfter;
-    if (after == null || at < after) return;
-    _switchAfter = null;
-    _np.setProperty('hwdec', 'auto');
-  }
-
   void _fitOutput() {
     if (defaultTargetPlatform != TargetPlatform.windows) return; // Android draws straight to its own surface (and has no setSize)
     _sizeTimer?.cancel();
@@ -222,7 +213,8 @@ class MediaKitEngine extends PlaybackEngine {
   NativePlayer get _np => _player.platform as NativePlayer;
   String? _title, _error, _audioId, _subtitleId, _secondaryId;
   List<EngineTrack> _audio = const [], _subtitles = const [];
-  Set<String> _pictureSubs = const {};
+  Set<String> _pictureSubs = const {}, _styledSubs = const {};
+  List<Chapter> _chapters = const [];
 
   static bool _real(String id) => id != 'auto' && id != 'no';
   static String? _lang(String? code) => code?.toUpperCase();
@@ -266,6 +258,60 @@ class MediaKitEngine extends PlaybackEngine {
   @override
   bool? get isLandscape => _landscape;
   @override
+  List<Chapter> get chapters => _chapters;
+
+  Future<void> _readChapters() async {
+    final uri = _openUri, out = <Chapter>[];
+    try {
+      final n = int.tryParse(await _np.getProperty('chapter-list/count')) ?? 0;
+      for (var i = 0; i < n && i < 500; i++) {
+        final title = await _np.getProperty('chapter-list/$i/title');
+        final at = double.tryParse(await _np.getProperty('chapter-list/$i/time')) ?? 0;
+        out.add(Chapter(title.isEmpty ? 'Chapter ${i + 1}' : title, Duration(milliseconds: (at * 1000).round())));
+      }
+    } catch (_) {} // none
+    if (uri == _openUri && (out.isNotEmpty || _chapters.isNotEmpty)) _set(() => _chapters = out);
+  }
+
+  @override
+  Future<void> setLoop(Duration? a, Duration? b) async {
+    final on = a != null && b != null;
+    await _np.setProperty('ab-loop-a', on ? '${a.inMilliseconds / 1000}' : 'no');
+    await _np.setProperty('ab-loop-b', on ? '${b.inMilliseconds / 1000}' : 'no');
+  }
+
+  @override
+  bool backgroundPlay = false;
+
+  bool _styled = false, _drawsStyled = false;
+  String? _fontsDir;
+  @override
+  Future<void> setStyledSubtitles(bool on, {double scale = 1}) async {
+    _styled = on;
+    if (on && defaultTargetPlatform == TargetPlatform.android) await _phoneFonts();
+    await _np.setProperty('sub-scale', '$scale');
+    await _syncTracks();
+  }
+
+  /// The engine cannot see Android's fonts, so styled lines would not be drawn: it gets a folder with links to a few of them.
+  Future<void> _phoneFonts() async {
+    if (_fontsDir != null) return;
+    final dir = Directory('${await Device.filesDir()}/fonts');
+    _fontsDir = dir.path;
+    try {
+      await dir.create();
+      for (final f in Directory('/system/fonts').listSync()) {
+        final name = f.path.split('/').last;
+        if (!RegExp(r'^(Roboto-(Regular|Bold)|NotoSans(Bengali|Devanagari|Arabic|Tamil)[^/]*(Regular|VF))\.ttf$').hasMatch(name)) continue;
+        final link = Link('${dir.path}/$name');
+        if (!await link.exists()) await link.create(f.path);
+      }
+      await _np.setProperty('sub-fonts-dir', dir.path);
+      await _np.setProperty('sub-font', 'Roboto');
+    } catch (_) {} // the file's own fonts still work
+  }
+
+  @override
   List<EngineTrack> get audioTracks => _audio;
   @override
   List<EngineTrack> get subtitleTracks => _subtitles;
@@ -278,6 +324,7 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Future<void> open(Uri uri, {String? title, Duration? start}) async {
+    final turn = ++_turn;
     _set(() {
       _hasMedia = true;
       _title = title;
@@ -291,12 +338,13 @@ class MediaKitEngine extends PlaybackEngine {
       _landscape = null;
       _duration = Duration.zero;
       _audio = _subtitles = const []; // the last file's tracks
+      _chapters = const [];
       _audioId = _subtitleId = null;
       _audioDelay = _subtitleDelay = Duration.zero;
     });
     await _letGo();
     if (await isNotMedia(uri)) {
-      if (_openUri != uri) return; // another file was opened meanwhile
+      if (turn != _turn) return; // another file was opened meanwhile
       _openUri = null; // nothing to retry
       await _player.stop();
       _set(() => _error = "This isn't a video or song. It's another kind of file, such as a playlist, so ShowBo didn't open it.");
@@ -305,21 +353,9 @@ class MediaKitEngine extends PlaybackEngine {
     // mpv keeps the second subtitle line from the previous file; the menu said "None" while it still showed one.
     await _np.setProperty('secondary-sid', 'no');
     _position.value = start ?? Duration.zero;
-    if (_decodeMode != DecodeMode.auto) {
-      // Developer choice: no sniffing and no switching later. Hardware here means copy-free from the first frame.
-      _switchAfter = null;
-      _decodingPicked = true;
-      await _np.setProperty('hwdec', _decodeMode == DecodeMode.software ? 'no' : 'auto');
-    } else if (_windows) {
-      _switchAfter = null;
-      // H.264 and other always-8-bit codecs open copy-free straight away: the copy period keeps 110–230 MB it never
-      // gives back (measured). Anything that can be 10-bit, or that cannot be read, takes the copy period.
-      final fast = uri.isScheme('file') && await sniffFile(uri.toFilePath()) == FastPath.safe;
-      _decodingPicked = fast;
-      await _np.setProperty('hwdec', fast ? 'auto' : 'auto-copy');
-    } else {
-      await _np.setProperty('hwdec', 'auto'); // back from a developer choice
-    }
+    await _np.setProperty('hwdec', _decodeMode == DecodeMode.software ? 'no' : 'auto');
+    // Newer engines show see-through videos on a chequerboard; Android's older one is black already and has no such setting.
+    if (defaultTargetPlatform == TargetPlatform.windows) await _np.setProperty('background', 'color');
     await _np.setProperty('demuxer-max-bytes', '${_readAheadMb * 1024 * 1024}');
     _spareDefault ??= await _np.getProperty('hwdec-extra-frames');
     final spare = _spareFrames == 0 ? _spareDefault : '$_spareFrames';
@@ -328,10 +364,14 @@ class MediaKitEngine extends PlaybackEngine {
     await _np.setProperty('audio-delay', '0');
     await _np.setProperty('sub-delay', '0');
     await setZoom(1, Offset.zero);
+    await setLoop(null, null);
+    await setLevel(0);
+    if (turn != _turn) return; // skipped ahead or closed while this was being set up
     if (uri.isScheme('content')) _held = uri.toString();
     await _player.open(Media(uri.toString(), start: start));
   }
 
+  int _turn = 0; // which open or close is the latest
   String? _held; // the Android file media_kit has open
   Future<void>? _letting;
 
@@ -363,12 +403,28 @@ class MediaKitEngine extends PlaybackEngine {
   Future<void> setGain(double gain) async {
     final g = gain.clamp(1.0, 2.0);
     if (g == _gain) return; // a drag sends many; only a real change reaches mpv
-    if (_gain == 1) await _np.setProperty('volume-max', '200');
     _gain = g;
-    await _np.setProperty('volume', (g * 100).toStringAsFixed(0));
+    await _loudness();
   }
 
-  double _gain = 1;
+  double _gain = 1, _levelDb = 0;
+  bool _roomAbove = false;
+
+  @override
+  Future<void> setLevel(double db) async {
+    if ((db - _levelDb).abs() < 0.1) return;
+    _levelDb = db;
+    await _loudness();
+  }
+
+  Future<void> _loudness() async {
+    if (!_roomAbove) {
+      _roomAbove = true;
+      await _np.setProperty('volume-max', '200');
+    }
+    // mpv's volume is cubic: 60 dB per tenfold.
+    await _np.setProperty('volume', (_gain * 100 * math.pow(10, _levelDb / 60)).clamp(0, 200).toStringAsFixed(1));
+  }
 
   bool _frameMode = false;
   @override
@@ -419,7 +475,10 @@ class MediaKitEngine extends PlaybackEngine {
         _audioId = on(aid) ? aid : null;
         _subtitleId = on(sid) ? sid : null;
       });
-      await _np.setProperty('sub-visibility', _pictureSubs.contains(sid) ? 'yes' : 'no');
+      _drawsStyled = _styled && _styledSubs.contains(sid);
+      await _np.setProperty('sub-ass', _drawsStyled ? 'yes' : 'no');
+      await _np.setProperty('secondary-sub-visibility', 'no'); // the app draws the second line itself
+      await _np.setProperty('sub-visibility', _pictureSubs.contains(sid) || _drawsStyled ? 'yes' : 'no');
     } catch (_) {} // not loaded yet: the next track event tries again
   }
 
@@ -440,7 +499,9 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Future<void> close() async {
+    final turn = ++_turn;
     await (_held == null ? _player.stop() : _letGo());
+    if (turn != _turn) return; // the next file is already opening
     _set(() {
       _hasMedia = false;
       _title = null;
@@ -449,6 +510,13 @@ class MediaKitEngine extends PlaybackEngine {
 
   @override
   Future<void> playOrPause() => _player.playOrPause();
+
+  // At the end mpv pauses and a seek lets it go on, so a toggle after the seek would pause it again.
+  @override
+  Future<void> replay() async {
+    await _player.seek(Duration.zero);
+    await _player.play();
+  }
 
   @override
   Future<void> setRate(double rate) async {
@@ -575,6 +643,7 @@ class MediaKitEngine extends PlaybackEngine {
         controller: _controller,
         controls: NoVideoControls,
         fit: fit,
+        pauseUponEnteringBackgroundMode: !backgroundPlay,
         subtitleViewConfiguration: SubtitleViewConfiguration(
           // media_kit's own view never moves its lines after the first frame (its padding is read once), so the player draws them.
           visible: false,
@@ -592,8 +661,8 @@ class MediaKitEngine extends PlaybackEngine {
       initialData: _player.state.subtitle,
       builder: (_, snap) {
         final text = [
-          for (final l in snap.data ?? const <String>[])
-            if (l.trim().isNotEmpty) l.trim(),
+          for (final (i, l) in (snap.data ?? const <String>[]).indexed)
+            if (l.trim().isNotEmpty && !(i == 0 && _drawsStyled)) l.trim(), // a styled first line is already on the picture
         ].join('\n');
         if (text.isEmpty) return const SizedBox.shrink();
         return Text(

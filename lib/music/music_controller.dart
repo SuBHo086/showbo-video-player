@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../engine/playback_engine.dart';
+import '../engine/sleep_timer.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
 import '../ui/equalizer_sheet.dart' show soundFrom;
@@ -21,7 +22,9 @@ class MusicController extends ChangeNotifier {
   List<int> _order = const [];
   int _pos = 0;
   bool _active = false, _endHandled = false, _lyricsTried = false, _lastPlaying = false;
-  Timer? _tick;
+  Timer? _tick, _skipBroken;
+  int _broken = 0; // songs in a row that couldn't be played
+  int _watchers = 0;
 
   SpectrumData? spectrum;
   bool analysing = false;
@@ -37,6 +40,7 @@ class MusicController extends ChangeNotifier {
   Future<void> play(List<SongItem> songs, int index) async {
     _songs = songs;
     _order = _makeOrder(index);
+    _broken = 0;
     if (!_active) {
       _active = true;
       engine.addListener(_onEngine);
@@ -47,12 +51,36 @@ class MusicController extends ChangeNotifier {
     await _load();
   }
 
+  /// A visualizer came on screen or left it. Reading a whole song costs battery, so it is only done while one is there to see.
+  void watch(bool on) {
+    _watchers += on ? 1 : -1;
+    if (on) _analyse();
+  }
+
+  Future<void> _analyse() async {
+    final s = song;
+    if (s == null || _watchers == 0 || analysing || spectrum != null || store.get(S.visualizer) == VisualizerStyle.off) return;
+    analysing = true;
+    notifyListeners();
+    final data = await Device.spectrum(s.uri).catchError((_) => null);
+    if (song?.uri != s.uri) return;
+    spectrum = data;
+    analysing = false;
+    notifyListeners();
+  }
+
+  void setVisualizer(VisualizerStyle v) {
+    store.set(S.visualizer, v);
+    _analyse();
+  }
+
   /// [closeEngine] false when a video is about to take over the player.
   void stop({bool closeEngine = true}) {
     if (!_active) return;
     _active = false;
     engine.removeListener(_onEngine);
     _tick?.cancel();
+    _skipBroken?.cancel();
     if (closeEngine) engine.close();
     Device.mediaStop();
     notifyListeners();
@@ -71,6 +99,35 @@ class MusicController extends ChangeNotifier {
     return [first, ...all];
   }
 
+  /// Right after the song that is on; starts it if nothing is.
+  void playNext(SongItem s) => _add(s, _pos + 1);
+  void addToQueue(SongItem s) => _add(s, _order.length);
+
+  void _add(SongItem s, int at) {
+    if (!_active) return unawaited(play([s], 0));
+    _songs = [..._songs, s];
+    _order = [..._order]..insert(at, _songs.length - 1);
+    notifyListeners();
+  }
+
+  /// Moves or drops a song further down the queue; positions count from the one playing (0).
+  void moveUpNext(int from, int to) {
+    if (from < 1 || to < 1) return; // the song that is on stays on
+    _order = [..._order];
+    _order.insert(_pos + to, _order.removeAt(_pos + from));
+    notifyListeners();
+  }
+
+  void removeUpNext(int k) {
+    if (k < 1) return;
+    _order = [..._order]..removeAt(_pos + k);
+    notifyListeners();
+  }
+
+  void pause() {
+    if (_active && engine.playing) engine.playOrPause();
+  }
+
   void toggleShuffle() {
     final current = _order[_pos];
     store.set(S.shuffle, !store.get(S.shuffle));
@@ -87,16 +144,24 @@ class MusicController extends ChangeNotifier {
     spectrum = null;
     lyrics = null;
     problem = null;
-    analysing = true;
+    analysing = false;
+    _skipBroken?.cancel();
+    _skipBroken = null;
     notifyListeners();
     await engine.open(Uri.parse(s.uri), title: s.title);
+    if (song != s) return;
     await engine.setSound(soundFrom(store));
     _notify();
-    final data = await Device.spectrum(s.uri);
-    if (song?.uri != s.uri) return;
-    spectrum = data;
-    analysing = false;
-    notifyListeners();
+    await _analyse();
+  }
+
+  /// One missing or damaged song must not end the music: after a moment to read the message, the next one plays.
+  /// Stops when every song in the queue has failed in a row.
+  void _passBroken() {
+    _skipBroken ??= Timer(const Duration(seconds: 4), () {
+      if (!_active || problem == null || engine.position.value > Duration.zero || store.get(S.repeat) == LoopMode.one) return;
+      if (++_broken < _order.length) next();
+    });
   }
 
   void _notify() {
@@ -107,8 +172,10 @@ class MusicController extends ChangeNotifier {
   void _onEngine() {
     if (engine.error != null) {
       problem = engine.error;
+      _passBroken();
     } else if (engine.position.value > Duration.zero) {
       problem = null; // the engine recovered and the song is moving
+      _broken = 0;
     }
     if (!engine.completed) _endHandled = false; // ready for the next ending (repeat one)
     if (engine.playing != _lastPlaying) {
@@ -121,11 +188,10 @@ class MusicController extends ChangeNotifier {
     }
     if (engine.completed && !_endHandled) {
       _endHandled = true;
+      if (sleepTimer.takeEnd()) return notifyListeners();
       switch (store.get(S.repeat)) {
         case LoopMode.one:
-          engine.seek(Duration.zero).then((_) {
-            if (!engine.playing) engine.playOrPause();
-          });
+          engine.replay();
         case LoopMode.all:
           go(1, wrap: true);
         case LoopMode.off:

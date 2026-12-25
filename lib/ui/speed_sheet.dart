@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 
 import '../engine/playback_engine.dart';
 import 'tokens.dart';
+import 'lang.dart';
 
 const minSpeed = 0.25, maxSpeed = 4.0, speedStep = 0.05;
 const speedPresets = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
@@ -85,13 +86,13 @@ class _SpeedSheetState extends State<SpeedSheet> {
                 Row(
                   children: [
                     Expanded(child: Text('Playback speed', style: tt.titleSmall)),
-                    IconButton(tooltip: 'Close', visualDensity: VisualDensity.compact, icon: const Icon(Icons.close_rounded), onPressed: widget.onClose),
+                    IconButton(tooltip: tr('Close'), visualDensity: VisualDensity.compact, icon: const Icon(Icons.close_rounded), onPressed: widget.onClose),
                   ],
                 ),
                 Row(
                   children: [
                     IconButton.outlined(
-                      tooltip: 'Slower',
+                      tooltip: tr('Slower'),
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.remove_rounded),
                       onPressed: rate > minSpeed ? () => _set(rate - speedStep) : null,
@@ -111,7 +112,7 @@ class _SpeedSheetState extends State<SpeedSheet> {
                     ),
                     const SizedBox(width: Tokens.gap),
                     IconButton.outlined(
-                      tooltip: 'Faster',
+                      tooltip: tr('Faster'),
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.add_rounded),
                       onPressed: rate < maxSpeed ? () => _set(rate + speedStep) : null,

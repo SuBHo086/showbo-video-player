@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:io' show ProcessInfo;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 
 import '../engine/playback_engine.dart';
 import 'tokens.dart';
+import 'lang.dart';
 
 /// The lines of the stats overlay, from the engine's own property names (see [PlaybackEngine.stats]).
 /// Anything the engine did not report is left out. [rssBytes] is this app's memory.
@@ -135,7 +136,7 @@ class _StatsOverlayState extends State<StatsOverlay> {
             ),
           ),
           IconButton(
-            tooltip: 'Copy these numbers',
+            tooltip: tr('Copy these numbers'),
             visualDensity: VisualDensity.compact,
             iconSize: 18,
             color: Colors.white,

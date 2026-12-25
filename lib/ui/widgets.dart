@@ -1,10 +1,30 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 
 import '../store/app_store.dart';
 import 'tokens.dart';
+import 'lang.dart';
+
+/// A [ListenableBuilder] that waits while another page covers it, and catches up when it is seen again. The library under a playing
+/// video would otherwise be drawn every few seconds for nobody.
+class SeenBuilder extends StatefulWidget {
+  const SeenBuilder({super.key, required this.listenable, required this.builder});
+  final Listenable listenable;
+  final WidgetBuilder builder;
+  @override
+  State<SeenBuilder> createState() => _SeenBuilderState();
+}
+
+class _SeenBuilderState extends State<SeenBuilder> {
+  Widget? _last;
+  @override
+  Widget build(BuildContext context) {
+    final seen = TickerMode.of(context); // off for a page under a full one; coming back builds this again
+    return ListenableBuilder(listenable: widget.listenable, builder: (context, _) => seen || _last == null ? _last = widget.builder(context) : _last!);
+  }
+}
 
 /// A frosted panel over the picture; opacity, blur and corners follow the user's settings.
 class Glass extends StatelessWidget {
@@ -209,7 +229,7 @@ class SectionHeader extends StatelessWidget {
         child: Row(
           children: [
             if (icon != null) ...[Icon(icon, size: 16, color: style?.color), const SizedBox(width: Tokens.gap)],
-            Text(text.toUpperCase(), style: style),
+            Text(tr(text).toUpperCase(), style: style),
           ],
         ),
       ),
@@ -230,7 +250,14 @@ class RadioRow extends StatelessWidget {
     checked: selected,
     child: ListTile(
       selected: selected,
-      leading: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+      leading: AnimatedSwitcher(
+        duration: ShowBoStyle.of(context).fade,
+        transitionBuilder: (child, a) => ScaleTransition(
+          scale: a,
+          child: FadeTransition(opacity: a, child: child),
+        ),
+        child: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked, key: ValueKey(selected)),
+      ),
       title: Text(label),
       subtitle: detail == null ? null : Text(detail!),
       onTap: onTap,
@@ -262,54 +289,158 @@ class ChoiceRow<T> extends StatelessWidget {
       children: [
         if (detail != null) Text(detail!),
         const SizedBox(height: Tokens.gap),
-        for (final (v, l) in options) OptionTile(label: l, selected: v == value, onTap: () => onChanged(v)),
+        _OptionList(labels: [for (final (_, l) in options) l], chosen: options.indexWhere((o) => o.$1 == value), onTap: (i) => onChanged(options[i].$1)),
       ],
     ),
   );
 }
 
-/// One choice as a full-width row: the chosen one is tinted and ticked. Every option is in view, nothing scrolls sideways.
-class OptionTile extends StatelessWidget {
-  const OptionTile({super.key, required this.label, required this.selected, required this.onTap});
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
+/// Options as full-width rows, all in view. One highlight with its tick glides from the old choice to the new one, stretching
+/// on the way. Only the highlight is redrawn while it moves (no layout, no rebuild), and it jumps when motion is reduced.
+class _OptionList extends StatefulWidget {
+  const _OptionList({required this.labels, required this.chosen, required this.onTap});
+  final List<String> labels;
+  final int chosen; // -1 for none
+  final ValueChanged<int> onTap;
+  @override
+  State<_OptionList> createState() => _OptionListState();
+}
+
+class _OptionListState extends State<_OptionList> with SingleTickerProviderStateMixin {
+  late final _move = AnimationController(vsync: this, value: 1);
+  @visibleForTesting
+  Animation<double> get highlight => _move;
+  final _area = GlobalKey();
+  List<GlobalKey> _rows = const [];
+  Rect? _from; // where the highlight was when it set off, even if that was halfway
+
+  Rect? _rectOf(int i) {
+    final area = _area.currentContext?.findRenderObject();
+    final row = i < 0 || i >= _rows.length ? null : _rows[i].currentContext?.findRenderObject();
+    if (area is! RenderBox || row is! RenderBox || !row.attached || !row.hasSize) return null;
+    return row.localToGlobal(Offset.zero, ancestor: area) & row.size;
+  }
+
+  /// The edge in front hurries ahead and the one behind catches up: that is the stretch.
+  Rect? _now(int chosen) {
+    final to = _rectOf(chosen), from = _from;
+    if (to == null || from == null || _move.isCompleted) return to;
+    final front = Curves.easeOutCubic.transform(_move.value), back = Curves.easeInOutCubic.transform(_move.value);
+    final down = to.top > from.top;
+    double at(double a, double b, double t) => a + (b - a) * t;
+    return Rect.fromLTRB(to.left, at(from.top, to.top, down ? back : front), to.right, at(from.bottom, to.bottom, down ? front : back));
+  }
+
+  @override
+  void didUpdateWidget(_OptionList old) {
+    super.didUpdateWidget(old);
+    if (old.chosen == widget.chosen) return;
+    _from = _now(old.chosen);
+    final time = ShowBoStyle.of(context).fade * 1.6;
+    if (time == Duration.zero || _from == null) {
+      _move.value = 1;
+    } else {
+      _move
+        ..duration = time
+        ..forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _move.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme, radius = BorderRadius.circular(Tokens.radiusSm + 3);
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: Padding(
-        padding: const EdgeInsets.only(top: Tokens.gap),
-        child: Material(
-          color: selected ? cs.primary.withValues(alpha: .16) : cs.onSurface.withValues(alpha: .05),
-          shape: RoundedRectangleBorder(
-            borderRadius: radius,
-            side: BorderSide(color: selected ? cs.primary : Colors.transparent, width: 1.5),
-          ),
-          child: InkWell(
-            borderRadius: radius,
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Tokens.pad + 2, vertical: Tokens.pad),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      label,
-                      style: TextStyle(color: cs.onSurface, fontWeight: selected ? FontWeight.w700 : FontWeight.w400),
+    if (_rows.length != widget.labels.length) _rows = [for (final _ in widget.labels) GlobalKey()];
+    return RepaintBoundary(
+      child: CustomPaint(
+        key: _area,
+        foregroundPainter: _HighlightPainter(this, widget.chosen, cs.primary, cs.onPrimary),
+        child: Column(
+          children: [
+            for (final (i, label) in widget.labels.indexed)
+              Semantics(
+                button: true,
+                selected: i == widget.chosen,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: Tokens.gap),
+                  child: Material(
+                    key: _rows[i],
+                    color: cs.onSurface.withValues(alpha: .05),
+                    borderRadius: radius,
+                    child: InkWell(
+                      borderRadius: radius,
+                      onTap: () => widget.onTap(i),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: Tokens.pad + 2, vertical: Tokens.pad),
+                        child: Row(
+                          children: [
+                            Icon(Icons.circle_outlined, size: _HighlightPainter.tick, color: cs.outline),
+                            const SizedBox(width: Tokens.pad),
+                            Expanded(
+                              child: Text(
+                                label,
+                                style: TextStyle(color: cs.onSurface, fontWeight: i == widget.chosen ? FontWeight.w700 : FontWeight.w400),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                  Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined, size: 20, color: selected ? cs.primary : cs.outline),
-                ],
+                ),
               ),
-            ),
-          ),
+          ],
         ),
       ),
     );
   }
+}
+
+class _HighlightPainter extends CustomPainter {
+  _HighlightPainter(this.list, this.chosen, this.color, this.onColor) : super(repaint: list._move);
+  final _OptionListState list;
+  final int chosen;
+  final Color color, onColor;
+  static const tick = 20.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = list._now(chosen);
+    if (r == null) return;
+    final shape = RRect.fromRectAndRadius(r.deflate(.75), const Radius.circular(Tokens.radiusSm + 3));
+    canvas
+      ..drawRRect(shape, Paint()..color = color.withValues(alpha: .13))
+      ..drawRRect(
+        shape,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    final c = Offset(r.left + Tokens.pad + 2 + tick / 2, r.center.dy);
+    canvas
+      ..drawCircle(c, tick / 2 - 1, Paint()..color = color)
+      ..drawPath(
+        Path()
+          ..moveTo(c.dx - 4, c.dy)
+          ..lineTo(c.dx - 1.2, c.dy + 3)
+          ..lineTo(c.dx + 4.2, c.dy - 3),
+        Paint()
+          ..color = onColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+  }
+
+  @override
+  bool shouldRepaint(_HighlightPainter old) => old.chosen != chosen || old.color != color || old.onColor != onColor;
 }
 
 /// A labelled slider with its value and a reset.
@@ -324,8 +455,10 @@ class SliderRow extends StatefulWidget {
     required this.format,
     this.divisions,
     this.fallback,
+    this.preview,
   });
   final String label;
+  final Widget? preview; // shown above the slider
   final double value, min, max;
   final double? fallback;
   final int? divisions;
@@ -348,7 +481,7 @@ class _SliderRowState extends State<SliderRow> {
   Widget build(BuildContext context) {
     final SliderRow(:label, :value, :min, :max, :fallback, :format, :onChanged) = widget;
     final reset = fallback != null && value != fallback
-        ? IconButton(tooltip: 'Reset $label', icon: const Icon(Icons.restart_alt_rounded, size: 20), onPressed: () => onChanged(fallback))
+        ? IconButton(tooltip: tr('Reset $label'), icon: const Icon(Icons.restart_alt_rounded, size: 20), onPressed: () => onChanged(fallback))
         : null;
     final slider = Slider(
       value: (_drag ?? value).clamp(min, max),
@@ -362,10 +495,15 @@ class _SliderRowState extends State<SliderRow> {
     );
     if (Unlabelled.of(context)) {
       return ListTile(
-        title: Row(
+        title: Column(
           children: [
-            Expanded(child: slider),
-            ?reset,
+            ?widget.preview,
+            Row(
+              children: [
+                Expanded(child: slider),
+                ?reset,
+              ],
+            ),
           ],
         ),
       );
@@ -434,7 +572,7 @@ class _ColorChooserState extends State<ColorChooser> {
       return Semantics(
         button: true,
         selected: on,
-        label: label ?? '#${_toHex(c)}',
+        label: tr(label ?? '#${_toHex(c)}'),
         child: InkResponse(
           onTap: onTap ?? () => widget.onChanged(c),
           child: AnimatedContainer(
@@ -560,7 +698,7 @@ Future<String?> askName(BuildContext context, String title, {String initial = ''
           autofocus: true,
           maxLength: 60,
           textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(hintText: 'Name'),
+          decoration: InputDecoration(hintText: tr('Name')),
           onSubmitted: (_) => done(),
         ),
         actions: [
@@ -746,6 +884,6 @@ class _MarqueeState extends State<Marquee> with SingleTickerProviderStateMixin {
     if (widget.hoverOnly) {
       body = MouseRegion(onEnter: (_) => setState(() => _hover = true), onExit: (_) => setState(() => _hover = false), child: body);
     }
-    return Semantics(label: widget.text, excludeSemantics: true, child: body);
+    return Semantics(label: tr(widget.text), excludeSemantics: true, child: body);
   }
 }

@@ -12,6 +12,14 @@ class EngineTrack {
   final String? detail;
 }
 
+/// A named part of the open file, from the file itself.
+@immutable
+class Chapter {
+  const Chapter(this.title, this.start);
+  final String title;
+  final Duration start;
+}
+
 /// How subtitles look; drawn by the app so every platform matches.
 @immutable
 class SubtitleLook {
@@ -106,6 +114,21 @@ abstract class PlaybackEngine extends ChangeNotifier {
   /// Picture shape after rotation metadata; null until the first frame is known.
   bool? get isLandscape;
 
+  /// The file's own chapters, in order; empty if it has none.
+  List<Chapter> get chapters;
+
+  /// Plays the part from [a] to [b] over and over; either null turns it off. Cleared for each new file.
+  Future<void> setLoop(Duration? a, Duration? b);
+
+  /// Extra loudness in dB on top of [setGain], used to even out quiet and loud scenes. 0 is unchanged; cleared for each new file.
+  Future<void> setLevel(double db);
+
+  /// Whether sound goes on when the app is no longer on screen (phones).
+  set backgroundPlay(bool on);
+
+  /// ASS subtitles in the file's own colours, fonts and places, drawn on the picture; off shows them as plain lines.
+  Future<void> setStyledSubtitles(bool on, {double scale = 1});
+
   List<EngineTrack> get audioTracks;
   List<EngineTrack> get subtitleTracks;
   String? get audioId;
@@ -118,6 +141,9 @@ abstract class PlaybackEngine extends ChangeNotifier {
   /// Stops playback and releases the file.
   Future<void> close();
   Future<void> playOrPause();
+
+  /// Plays from the start again, also after the end was reached.
+  Future<void> replay();
   Future<void> setRate(double rate);
   Future<void> seek(Duration to);
 

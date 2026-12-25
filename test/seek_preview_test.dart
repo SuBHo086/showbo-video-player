@@ -12,7 +12,9 @@ import 'package:showbo/ui/player_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 import 'package:showbo/ui/widgets.dart';
 
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+import 'fake_engine_bits.dart';
+
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   @override
   final ValueNotifier<Duration> position = ValueNotifier(const Duration(seconds: 10));
   @override

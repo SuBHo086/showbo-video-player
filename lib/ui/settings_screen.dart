@@ -1,29 +1,36 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 
 import '../engine/playback_engine.dart';
+import '../library/library.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
 import 'choice_previews.dart';
 import 'equalizer_sheet.dart';
 import 'visualizer.dart';
 import '../version.dart';
+import 'locked_videos.dart';
+import 'player_actions.dart';
 import 'tokens.dart';
 import 'speed_sheet.dart';
+import 'subtitle_folders.dart';
 import 'widgets.dart';
+import 'lang.dart';
 
 /// Every option, the same on every platform. Changes apply immediately and are saved on the device.
 class SettingsList extends StatelessWidget {
-  const SettingsList({super.key, required this.store, this.engine, this.bottomPadding = 0});
+  const SettingsList({super.key, required this.store, this.engine, this.library, this.bottomPadding = 0});
   final AppStore store;
+  final Library? library; // for hidden folders, locked videos and the backup; the player's own settings page has none
   final PlaybackEngine? engine; // for the developer tools that read the engine
   final double bottomPadding;
 
   Future<void> _pickMusicPicture(BuildContext context) async {
-    final files = await FilePicker.pickFiles(dialogTitle: 'Choose a background picture', type: FileType.image);
+    final files = await FilePicker.pickFiles(dialogTitle: tr('Choose a background picture'), type: FileType.image);
     final src = files.isEmpty ? null : files.first.xFile.path;
     if (src == null) return;
     final dot = src.lastIndexOf('.');
@@ -69,6 +76,86 @@ class SettingsList extends StatelessWidget {
     });
   }
 
+  Future<void> _saveBackup(BuildContext context) async {
+    final day = DateTime.now().toIso8601String().substring(0, 10);
+    try {
+      final saved = await FilePicker.saveFile(
+        fileName: 'ShowBo backup $day.json',
+        bytes: utf8.encode(store.exportAll(library!.files)),
+        mimeType: 'application/json',
+        dialogTitle: tr('Save the backup'),
+      );
+      if (saved != null && context.mounted) _say(context, 'Backup saved');
+    } catch (_) {
+      if (context.mounted) _say(context, 'The backup could not be saved there');
+    }
+  }
+
+  Future<void> _loadBackup(BuildContext context) async {
+    final files = await FilePicker.pickFiles(dialogTitle: tr('Choose a ShowBo backup'));
+    if (files.isEmpty || !context.mounted) return;
+    if (!await confirm(context, 'Use this backup?', 'Settings, history, groups and playlists here are replaced by the ones in the file.', 'Replace')) return;
+    var ok = false;
+    try {
+      ok = store.importAll(utf8.decode(await files.first.xFile.readAsBytes()), library!.files);
+    } catch (_) {
+      ok = false; // not text at all
+    }
+    if (context.mounted) _say(context, ok ? 'Backup restored' : 'That file is not a ShowBo backup');
+  }
+
+  void _hiddenFolders(BuildContext context) => showPanel<void>(
+    context,
+    (_) => ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => ListView(
+        shrinkWrap: true,
+        children: [
+          const SectionHeader('Hidden folders', icon: Icons.folder_off_outlined),
+          if (store.hiddenFolders.isEmpty) const Note('None. The ⋮ menu on a folder hides it.'),
+          for (final f in store.hiddenFolders)
+            ListTile(
+              leading: const Icon(Icons.folder_off_outlined),
+              title: Text(f),
+              trailing: TextButton(onPressed: () => store.setFolderHidden(f, false), child: const Text('Show again')),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  void _layouts(BuildContext context) => showPanel<void>(
+    context,
+    (_) => ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => ListView(
+        shrinkWrap: true,
+        children: [
+          const SectionHeader('Saved layouts', icon: Icons.bookmark_border_rounded),
+          const Note("A layout keeps the player's controls as they are now: their style, places, buttons and look."),
+          for (final n in store.layouts.keys)
+            ListTile(
+              leading: const Icon(Icons.dashboard_outlined),
+              title: Text(n),
+              onTap: () {
+                store.useLayout(n);
+                _say(context, 'Layout in use');
+              },
+              trailing: IconButton(tooltip: tr('Remove'), icon: const Icon(Icons.close_rounded), onPressed: () => store.deleteLayout(n)),
+            ),
+          ListTile(
+            leading: const Icon(Icons.add_rounded),
+            title: const Text('Save the layout as it is now'),
+            onTap: () async {
+              final n = await askName(context, 'Name this layout');
+              if (n != null) store.saveLayout(n);
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+
   void _showLog(BuildContext context) => showPanel<void>(context, (_) {
     final lines = engine!.logLines;
     return Column(
@@ -113,6 +200,12 @@ class SettingsList extends StatelessWidget {
     return [
       // ---------------- Look & feel
       const SectionHeader('Appearance', icon: Icons.palette_outlined),
+      ChoiceRow<Language>(
+        label: 'Language',
+        value: store.get(S.language),
+        options: [for (final l in Language.values) (l, l.label)],
+        onChanged: (v) => store.set(S.language, v),
+      ),
       PictureChoice<ThemeMode>(
         label: 'Mode',
         value: store.get(S.themeMode),
@@ -207,19 +300,9 @@ class SettingsList extends StatelessWidget {
       ),
 
       const SectionHeader('Player controls', icon: Icons.tune_rounded),
-      SliderRow(
-        label: 'Panel opacity',
-        value: store.get(S.glass),
-        min: 0.3,
-        max: 1,
-        divisions: 14,
-        fallback: 0.78,
-        format: pct,
-        onChanged: (v) => store.set(S.glass, v),
-      ),
       ChoiceRow<PanelLook>(
         label: 'Panel look',
-        detail: 'What the controls sit on over the picture. Panel opacity applies to Glass and Dark glass.',
+        detail: 'What the controls sit on over the picture. Glass, Frosted and Dark glass have an opacity you can set.',
         value: store.get(S.panelLook),
         options: const [
           (PanelLook.glass, 'Glass'),
@@ -231,6 +314,30 @@ class SettingsList extends StatelessWidget {
         ],
         onChanged: (v) => store.set(S.panelLook, v),
       ),
+      if (store.get(S.panelLook) case PanelLook.frosted)
+        SliderRow(
+          label: 'Panel opacity',
+          value: store.get(S.frost),
+          min: 0.05,
+          max: 0.9,
+          divisions: 85,
+          fallback: S.frost.fallback,
+          format: pct,
+          preview: PanelPreview(store),
+          onChanged: (v) => store.set(S.frost, v),
+        )
+      else if (store.get(S.panelLook) case PanelLook.glass || PanelLook.dark)
+        SliderRow(
+          label: 'Panel opacity',
+          value: store.get(S.glass),
+          min: 0.3,
+          max: 1,
+          divisions: 14,
+          fallback: S.glass.fallback,
+          format: pct,
+          preview: PanelPreview(store),
+          onChanged: (v) => store.set(S.glass, v),
+        ),
       toggle(S.blur, 'Frosted blur behind panels', 'Turn off on slower phones'),
       SliderRow(
         label: 'Corner roundness',
@@ -281,10 +388,32 @@ class SettingsList extends StatelessWidget {
             (BarLayout.stacked, 'Stacked'),
             (BarLayout.centre, 'Centre'),
             (BarLayout.video, 'Video site'),
+            (BarLayout.rail, 'Side rail'),
+            (BarLayout.free, 'Free'),
+            (BarLayout.studio, 'Studio'),
           ])
             (l, name, PlayerSketch(layout: l, top: top, curved: curved)),
         ],
         onChanged: (v) => store.set(S.barLayout, v),
+      ),
+      if (store.get(S.barLayout) == BarLayout.rail) toggle(S.railLeft, 'Side rail on the left'),
+      if (store.get(S.barLayout) == BarLayout.free)
+        const Note('In the player, open More and tap "Arrange the controls" to drag them anywhere.')
+      else if (store.get(S.barLayout) == BarLayout.studio)
+        const Note('Studio needs a large screen: the list, an inspector and a wide timeline around the picture. On small screens it looks like Stacked.'),
+      ListTile(
+        leading: const Icon(Icons.dashboard_customize_outlined),
+        title: const Text('Player buttons'),
+        subtitle: const Text('Which buttons the panel has, and their order'),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () => showPanel<void>(context, (_) => PlayerButtonsList(store: store)),
+      ),
+      ListTile(
+        leading: const Icon(Icons.bookmark_border_rounded),
+        title: const Text('Saved layouts'),
+        subtitle: Text(store.layouts.isEmpty ? 'Keep the controls as they are now, under a name' : store.layouts.keys.join(', ')),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () => _layouts(context),
       ),
       PictureChoice<ControlsPosition>(
         label: 'Control panel',
@@ -336,6 +465,17 @@ class SettingsList extends StatelessWidget {
       const SectionHeader('Playback', icon: Icons.play_circle_outline_rounded),
       toggle(S.resume, 'Continue where you left off', 'Every video, in folders and groups'),
       toggle(S.autoplayNext, 'Play the next video automatically', 'Next in the same folder or group'),
+      ChoiceRow<LoopMode>(
+        label: 'Repeat videos',
+        value: store.get(S.videoRepeat),
+        options: const [(LoopMode.off, 'Off'), (LoopMode.one, 'The same video'), (LoopMode.all, 'The whole folder or group')],
+        onChanged: (v) => store.set(S.videoRepeat, v),
+      ),
+      if (!Device.isDesktop) ...[
+        toggle(S.backgroundPlay, 'Keep videos playing in the background', 'The sound goes on when you leave ShowBo or lock the phone'),
+        toggle(S.pipOnLeave, 'Small window when leaving', 'A playing video shrinks to a small window over other apps instead of stopping'),
+      ],
+      toggle(S.evenVolume, 'Even out loudness', 'Quiet talking up, loud scenes down. Starts a little after a video opens, once its sound has been measured'),
       ChoiceRow<int>(
         label: 'Skip step',
         value: store.get(S.skipSeconds),
@@ -371,11 +511,12 @@ class SettingsList extends StatelessWidget {
           'Mouse gestures',
           'Double-click for full screen. Hold the right half for fast playback. Drag sideways to seek, up or down for volume (and brightness on the left, where the screen allows)',
         ),
-        const ListTile(
-          title: Text('Keyboard'),
-          subtitle: Text(
-            'Space: play or pause · ← →: skip · ↑ ↓: volume · F: full screen · C: subtitles · M: mute · , .: frame by frame · + − 0: zoom (or Ctrl + wheel) · Esc: leave full screen',
-          ),
+        ListTile(
+          leading: const Icon(Icons.keyboard_outlined),
+          title: const Text('Keyboard shortcuts'),
+          subtitle: const Text('See and change every key. In the player, Ctrl+K searches all actions'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => showPanel<void>(context, (_) => ShortcutsList(store: store)),
         ),
       ] else ...[
         const SectionHeader('Screen & gestures', icon: Icons.screen_rotation_rounded),
@@ -508,13 +649,22 @@ class SettingsList extends StatelessWidget {
         onChanged: (v) => store.set(S.subtitleLift, v),
       ),
       toggle(S.subtitleBold, 'Bold text'),
+      toggle(S.styledSubs, "Subtitles' own style", 'ASS subtitles keep the colours, fonts and places their maker gave them'),
+      if (!Device.isDesktop)
+        ListTile(
+          leading: const Icon(Icons.folder_open_rounded),
+          title: const Text('Folders with subtitle files'),
+          subtitle: const Text('Android hides subtitle files from players. Allow a folder once, and files named like the video load by themselves'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => showPanel<void>(context, (_) => const SubtitleFolders()),
+        ),
 
       // ---------------- Privacy
       const SectionHeader('Privacy', icon: Icons.shield_outlined),
       const ListTile(
         leading: Icon(Icons.wifi_off_rounded),
         title: Text('No internet access'),
-        subtitle: Text('ShowBo has no permission to go online. Your history and groups stay on this device and are not backed up.'),
+        subtitle: Text('ShowBo has no permission to go online. Your history and groups leave this device only in a backup file you save yourself.'),
       ),
       toggle(S.history, 'Remember what I watch', 'Off = private mode: no progress, watched marks or choices like speed are saved'),
       ListTile(
@@ -527,6 +677,35 @@ class SettingsList extends StatelessWidget {
           }
         },
       ),
+      if (library != null) ...[
+        ListTile(
+          leading: const Icon(Icons.folder_off_outlined),
+          title: const Text('Hidden folders'),
+          subtitle: Text(store.hiddenFolders.isEmpty ? 'None' : '${store.hiddenFolders.length}'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => _hiddenFolders(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.lock_outline_rounded),
+          title: const Text('Locked videos'),
+          subtitle: const Text("Opens with this device's own lock: PIN, fingerprint or face"),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => LockedVideos.open(context, library!),
+        ),
+        const SectionHeader('Backup', icon: Icons.save_outlined),
+        ListTile(
+          leading: const Icon(Icons.save_alt_rounded),
+          title: const Text('Save a backup'),
+          subtitle: const Text('Settings, history, groups, playlists and bookmarks in one file. Not the videos themselves.'),
+          onTap: () => _saveBackup(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.settings_backup_restore_rounded),
+          title: const Text('Restore a backup'),
+          subtitle: const Text('From this or another device. Files with the same name and size are matched.'),
+          onTap: () => _loadBackup(context),
+        ),
+      ],
 
       // ---------------- About
       const SectionHeader('About', icon: Icons.info_outline_rounded),
@@ -582,7 +761,7 @@ class SettingsList extends StatelessWidget {
         toggle(S.devStats, 'Stats overlay', 'Codec, frame rate, bitrate, dropped frames, decoder and memory over the video, with a copy button'),
         ChoiceRow<DecodeMode>(
           label: 'Decoding',
-          detail: 'From the next video. Hardware skips the careful start and can freeze some 10-bit files; software uses far more of the processor.',
+          detail: 'From the next video. Auto tries again in software if a hardware decoder fails; software uses far more of the processor.',
           value: store.get(S.devDecoding),
           options: const [(DecodeMode.auto, 'Auto'), (DecodeMode.hardware, 'Hardware'), (DecodeMode.software, 'Software')],
           onChanged: (v) => store.set(S.devDecoding, v),
@@ -693,7 +872,7 @@ const _categories = <(String, IconData, String, List<String>)>[
   ),
   ('Sound and music', Icons.graphic_eq_rounded, 'Equalizer, volume, music screen', ['Sound & music']),
   ('Subtitles', Icons.closed_caption_outlined, 'Size, colour, position', ['Subtitles']),
-  ('Privacy', Icons.shield_outlined, 'Everything stays on this phone', ['Privacy']),
+  ('Privacy', Icons.shield_outlined, 'History, locked videos, backup', ['Privacy', 'Backup']),
   ('About', Icons.info_outline_rounded, 'Version, who made it', ['About']),
   ('Developer', Icons.code_rounded, 'For finding out why a file misbehaves', ['Developer']),
 ];
@@ -755,14 +934,14 @@ Widget _rowIcon(String title, Color tint, ColorScheme cs) {
 
 /// A switch or plain row with its picture added, when it doesn't bring one of its own.
 Widget _withIcon(Widget r, Color tint, ColorScheme cs) => switch (r) {
-  SwitchListTile(secondary: null, title: Text(data: final title?)) => SwitchListTile(
+  SwitchListTile(secondary: null, title: Text(data: final title)) => SwitchListTile(
     secondary: _rowIcon(title, tint, cs),
     title: r.title,
     subtitle: r.subtitle,
     value: r.value,
     onChanged: r.onChanged,
   ),
-  ListTile(leading: null, title: Text(data: final title?)) => ListTile(
+  ListTile(leading: null, title: Text(data: final title)) => ListTile(
     leading: _rowIcon(title, tint, cs),
     title: r.title,
     subtitle: r.subtitle,
@@ -821,7 +1000,7 @@ class _CategorySettingsState extends State<CategorySettings> {
       for (final (_, rows) in _sections) {
         for (final r in rows) {
           final title = _titleOf(r);
-          if (title != null && title.toLowerCase().contains(q)) hits.add(r);
+          if (title != null && (title.toLowerCase().contains(q) || tr(title).toLowerCase().contains(q))) hits.add(r);
         }
       }
     }
@@ -833,7 +1012,7 @@ class _CategorySettingsState extends State<CategorySettings> {
           child: TextField(
             onChanged: (v) => setState(() => _q = v),
             decoration: InputDecoration(
-              hintText: 'Search settings',
+              hintText: tr('Search settings'),
               prefixIcon: const Icon(Icons.search_rounded),
               filled: true,
               fillColor: cs.surfaceContainerHigh,
@@ -885,6 +1064,8 @@ class _CategoryPageState extends State<CategoryPage> {
   static const _rowHeight = 72.0, _chrome = 170.0; // a closed drop-down, and the app bar plus heading above the rows
   static const _everyday = {
     'Play controls',
+    'Panel look',
+    'Panel opacity',
     'Volume & brightness sliders',
     'Volume up to 200%',
     'Gestures',
@@ -895,7 +1076,7 @@ class _CategoryPageState extends State<CategoryPage> {
     'Equalizer',
     'Use my accent colour',
   };
-  static const _never = {'Privacy', 'About', 'Developer'}; // short or tool-like sections show every row
+  static const _never = {'Privacy', 'Backup', 'About', 'Developer'}; // short or tool-like sections show every row
   final _open = <String>{};
 
   @override
@@ -991,7 +1172,7 @@ class _CategoryPageState extends State<CategoryPage> {
                     child: Row(
                       children: [
                         Text(
-                          h.text.toUpperCase(),
+                          tr(h.text).toUpperCase(),
                           style: t.textTheme.labelSmall?.copyWith(letterSpacing: 1.6, fontWeight: FontWeight.w700, color: accent),
                         ),
                         const SizedBox(width: Tokens.pad),

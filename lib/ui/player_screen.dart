@@ -1,26 +1,35 @@
 import 'dart:async';
+import 'dart:io' show File, FileSystemException;
 import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, compute;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart' hide Thumb;
+import 'package:flutter/material.dart' hide Text, Thumb;
 import 'package:flutter/services.dart';
 
+import '../engine/loudness.dart';
 import '../engine/playback_engine.dart';
+import '../engine/sleep_timer.dart';
 import '../engine/subtitle_sync.dart';
 import '../library/library.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
+import 'file_details.dart';
 import 'format.dart';
 import 'library_screen.dart' show Thumb;
 import 'settings_screen.dart' show SettingsList;
 import 'equalizer_sheet.dart';
+import 'player_actions.dart';
+import 'player_layouts.dart';
+import 'player_more.dart';
 import 'library_screen.dart' show deleteVideos, Thumb;
 import 'speed_sheet.dart';
 import 'stats_overlay.dart';
 import 'tokens.dart';
 import 'widgets.dart';
+import 'lang.dart';
 
 enum _Drag { seek, brightness, volume, pan }
 
@@ -99,6 +108,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _frames = false; // frame-by-frame mode replaces the play controls
   List<(Duration, Duration)>? _cues; // the added subtitle file's lines, for auto sync
   final _syncStatus = ValueNotifier<String?>(null);
+  Duration? _loopA, _loopB; // A–B loop: the first press sets A, the second B, the third clears
+  bool _mini = false; // the small always-on-top window (computer) or picture-in-picture (phone)
+  List<double>? _levels; // dB for each second, once the soundtrack has been measured
+  String? _levelsFor;
   bool _opened = false, _restoring = false, _restored = false; // this video's own choices: brought back once, saved only after that
 
   @override
@@ -128,19 +141,70 @@ class _PlayerScreenState extends State<PlayerScreen> {
     Device.brightnessSupported().then((ok) {
       if (mounted && !ok) setState(() => _canBrightness = false);
     });
+    Device.onPip = (on) => mounted ? setState(() => _mini = on) : null;
+    Device.onSubtitle = (f) async {
+      final Uint8List bytes;
+      try {
+        final file = File.fromUri(Uri.parse(f.uri));
+        if (await file.length() > 8000000) return _showHint(Icons.closed_caption_disabled_rounded, 'Not a subtitle file'); // real ones are far smaller
+        bytes = await file.readAsBytes();
+      } on FileSystemException {
+        if (mounted) _showHint(Icons.closed_caption_disabled_rounded, "That file couldn't be read");
+        return;
+      }
+      if (!mounted) return;
+      await _addSubtitle(f.name, bytes);
+      if (mounted) _showHint(Icons.closed_caption_rounded, e.subtitleId == null ? 'Not a subtitle file' : f.name);
+    };
+    _life;
+    sleepTimer.addListener(_onSleep);
+    store.addListener(_onStore);
+    _onStore();
     _play(_i, first: true);
   }
+
+  /// Keeps the exact place when the app is closed or put away, not the one from a few seconds before.
+  late final _life = AppLifecycleListener(
+    onHide: () {
+      if (_owner == this) _save();
+    },
+    onExitRequested: () async {
+      if (_owner == this) _save();
+      await store.flush();
+      return AppExitResponse.exit;
+    },
+  );
+
+  void _onSleep() => mounted ? setState(() {}) : null;
+
+  /// Choices that reach outside this screen: background sound, the small window on leaving, styled subtitles, levelling.
+  void _onStore() {
+    e.backgroundPlay = store.get(S.backgroundPlay);
+    final styled = (store.get(S.styledSubs), store.get(S.subtitleScale));
+    if (styled != _styledAs) {
+      _styledAs = styled;
+      e.setStyledSubtitles(styled.$1, scale: styled.$2);
+    }
+    if (!Device.isDesktop) Device.setPipOnLeave(store.get(S.pipOnLeave) && e.playing);
+    _measureLoudness();
+    setState(() {}); // layout, shape, mirror, panel widths: whatever changed shows at once
+  }
+
+  (bool, double)? _styledAs;
 
   @override
   void dispose() {
     e.removeListener(_onEngine);
     e.position.removeListener(_onPosition);
+    sleepTimer.removeListener(_onSleep);
+    store.removeListener(_onStore);
     _hide?.cancel();
     _tapWait?.cancel();
     _hintTimer?.cancel();
     _resumeTimer?.cancel();
     _volumeWatch?.cancel();
     _keepGain?.cancel();
+    _life.dispose();
     if (!Device.isDesktop && Device.mediaHandler == _onMediaButton) {
       Device.mediaHandler = _musicButtons;
       if (_owner == this) Device.mediaStop();
@@ -154,6 +218,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       SystemChrome.setPreferredOrientations([]); // back to following the phone
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       Device.setBrightness(null);
+      Device.onPip = null;
+      Device.onSubtitle = null;
+      if (!Device.isDesktop) Device.setPipOnLeave(false);
+      if (_mini && Device.isDesktop) Device.setMini(false);
       if (_fullscreen) Device.setFullscreen(false);
     }
     _keys.dispose();
@@ -181,6 +249,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _pan = Offset.zero;
       _frames = false;
       _cues = null;
+      _loopA = _loopB = null;
       _opened = _restoring = _restored = false;
     });
     _syncStatus.value = null;
@@ -200,6 +269,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (!mounted) return;
     if (item.uri == uri) _opened = true;
     _restoreChoices();
+    _subtitlesBeside();
+    _measureLoudness();
     _mediaPlaying = null; // a new video: the notification gets its title
     _tellMedia();
     _applyOrientation();
@@ -240,6 +311,60 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (mounted && item.uri == uri) _restored = true;
   }
 
+  /// Phones: a subtitle file with the video's name in the same folder, if ShowBo may read that folder. Computers: the engine finds it.
+  Future<void> _subtitlesBeside() async {
+    if (Device.isDesktop) return;
+    final uri = item.uri, found = await Device.subtitlesBeside(uri);
+    if (found.isEmpty || !mounted || item.uri != uri) return;
+    // The file's own tracks come first, so the choice made last time is known to be one of them or not.
+    for (var i = 0; i < 20 && !_restored && e.audioTracks.isEmpty && e.subtitleTracks.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!mounted || item.uri != uri) return;
+    final c = store.choicesOf(uri), before = e.subtitleId, keep = c['sub'] == 'no' || e.subtitleTracks.any((t) => t.id == c['sub']);
+    for (final (name, bytes) in found.reversed) {
+      final text = decodeSubtitle(bytes), cues = parseCues(text);
+      if (cues.isEmpty) continue;
+      await e.addSubtitle(text, title: name);
+      _cues = cues;
+      if (!mounted || item.uri != uri) return;
+    }
+    if (keep) {
+      await e.selectSubtitle(c['sub'] == 'no' ? null : before);
+    } else if (c['subMs'] case final int ms) {
+      await e.setSubtitleDelay(Duration(milliseconds: ms));
+    }
+  }
+
+  // ---- even loudness
+  Future<void> _measureLoudness() async {
+    if (!store.get(S.evenVolume)) {
+      _levels = _levelsFor = null;
+      e.setLevel(0);
+      return;
+    }
+    final uri = item.uri;
+    if (!_opened || _levelsFor == uri) return;
+    _levelsFor = uri;
+    _levels = null;
+    final sound = await Device.soundtrack(uri);
+    if (!mounted || _levelsFor != uri) return;
+    if (sound == null) return _showHint(Icons.volume_up_rounded, "Can't even out this video's sound");
+    final levels = await compute(_levelsOf, sound);
+    if (mounted && _levelsFor == uri) _levels = levels;
+  }
+
+  static List<double> _levelsOf(SpectrumData s) => levelGains(s.data, fps: s.fps, bands: s.bands);
+
+  void _applyLevel() {
+    final l = _levels;
+    if (l == null || l.isEmpty) return;
+    final s = e.position.value.inMilliseconds / 1000, i = s.floor();
+    if (i >= l.length) return;
+    final next = i + 1 < l.length ? l[i + 1] : l[i];
+    e.setLevel(l[i] + (next - l[i]) * (s - i));
+  }
+
   /// What to remember for this video. The usual speed is left out, so a new "Starting speed" still reaches it.
   Map<String, Object> _choices() {
     final speed = _holding ? _holdPrev : e.rate;
@@ -266,6 +391,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _onPosition() {
+    _applyLevel();
     if (DateTime.now().difference(_lastSave) > const Duration(seconds: 5)) _save();
   }
 
@@ -308,6 +434,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _tellMedia();
     _applyOrientation();
     if (_wasPlaying && !e.playing) _save(); // paused
+    if (_wasPlaying != e.playing && !Device.isDesktop) Device.setPipOnLeave(store.get(S.pipOnLeave) && e.playing);
     _wasPlaying = e.playing;
     if (_ui && e.playing && !(_hide?.isActive ?? false)) _armHide();
     if (e.completed && !_endHandled) {
@@ -318,6 +445,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _onFinished() async {
+    if (sleepTimer.takeEnd()) return _poke();
+    final repeat = store.get(S.videoRepeat);
+    if (repeat == LoopMode.one || (repeat == LoopMode.all && widget.items.length == 1)) {
+      await e.replay();
+      _endHandled = false;
+      return;
+    }
     if (store.get(S.askDeleteWhenDone) && item.id >= 0) {
       _sheet = true;
       final deleted = await deleteVideos(context, widget.library, [item]);
@@ -325,8 +459,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (!mounted) return;
       if (deleted && widget.items.length == 1) return Navigator.of(context).pop();
     }
-    if (store.get(S.autoplayNext) && _i < widget.items.length - 1) {
-      _play(_i + 1);
+    if (repeat == LoopMode.all || (store.get(S.autoplayNext) && _i < widget.items.length - 1)) {
+      _play((_i + 1) % widget.items.length);
     } else {
       _poke();
     }
@@ -358,10 +492,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _poke();
   }
 
+  /// The layout on screen: Studio needs a large one, elsewhere it looks like Stacked. The small window has none.
+  BarLayout get _layout {
+    final l = store.get(S.barLayout);
+    return l == BarLayout.studio && (!isWide(context) || _mini) ? BarLayout.stacked : l;
+  }
+
+  TimelineMarks get _marks =>
+      TimelineMarks(chapters: e.chapters, bookmarks: [for (final b in store.bookmarksOf(item.uri)) b.at], loop: _loopA == null ? null : (_loopA!, _loopB));
+
   void _armHide() {
     _hide?.cancel();
     final s = store.get(S.autoHide);
-    if (s == 0) return; // "never"
+    if (s == 0 || _arranging || _layout == BarLayout.studio) return; // "never", or controls that must stay
     _hide = Timer(Duration(seconds: s), () {
       if (mounted && e.playing && !_sheet && _drag == null && _subDrag == null) setState(() => _ui = false);
     });
@@ -407,8 +550,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final room = (z - 1) / (2 * z); // how far the picture may move before an edge comes into view
     final p = Offset(pan.dx.clamp(-room, room), pan.dy.clamp(-room, room));
     setState(() => (_zoom = z, _pan = p));
-    e.setZoom(z, p);
+    _pushZoom();
   }
+
+  /// A mirrored picture moves the other way under the finger.
+  void _pushZoom() => e.setZoom(_zoom, Offset(store.get(S.mirror) ? -_pan.dx : _pan.dx, store.get(S.upsideDown) ? -_pan.dy : _pan.dy));
 
   void _zoomBy(double factor) {
     _setZoom(_zoom * factor, _pan);
@@ -486,6 +632,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _toggleUi() {
     if (!mounted) return;
+    if (_arranging || _layout == BarLayout.studio) return;
     _uiBeforeTap = _ui;
     _ui ? setState(() => _ui = false) : _poke();
   }
@@ -568,7 +715,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (where != null) return _showHint(Icons.check_rounded, 'Saved to $where');
     }
     try {
-      final saved = await FilePicker.saveFile(fileName: name, bytes: png, mimeType: jpeg ? 'image/jpeg' : 'image/png', dialogTitle: 'Save this frame');
+      final saved = await FilePicker.saveFile(fileName: name, bytes: png, mimeType: jpeg ? 'image/jpeg' : 'image/png', dialogTitle: tr('Save this frame'));
       if (saved != null && mounted) _showHint(Icons.check_rounded, 'Picture saved');
     } catch (err) {
       if (mounted) _showHint(Icons.error_outline_rounded, "Couldn't save: $err");
@@ -578,19 +725,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
   // ---- subtitle files
   Future<void> _addSubtitleFile() async {
     final f = await FilePicker.pickFile(
-      dialogTitle: 'Choose a subtitle file',
+      dialogTitle: tr('Choose a subtitle file'),
       // Phones don't know subtitle file types, so they'd hide them: let any file be picked and check it here.
       type: Device.isDesktop ? FileType.custom : FileType.any,
       allowedExtensions: Device.isDesktop ? const ['srt', 'vtt', 'ass', 'ssa'] : null,
     );
-    if (f == null || !mounted) return;
-    final text = decodeSubtitle(await f.readAsBytes());
+    if (f != null && mounted) await _addSubtitle(f.name, await f.readAsBytes());
+  }
+
+  Future<void> _addSubtitle(String name, Uint8List bytes) async {
+    final text = decodeSubtitle(bytes);
     final cues = parseCues(text);
     if (cues.isEmpty) {
-      _syncStatus.value = "${f.name} isn't a subtitle file ShowBo can read (SRT, VTT, ASS or SSA).";
+      _syncStatus.value = "$name isn't a subtitle file ShowBo can read (SRT, VTT, ASS or SSA).";
       return;
     }
-    await e.addSubtitle(text, title: f.name);
+    await e.addSubtitle(text, title: name);
     _cues = cues;
     await _autoSync();
   }
@@ -624,43 +774,218 @@ class _PlayerScreenState extends State<PlayerScreen> {
     setState(() {});
   }
 
-  /// Keyboard on a computer: the usual video player keys.
+  /// Keyboard on a computer: the keys in Settings, plus a few that always do the same.
   KeyEventResult _onKey(FocusNode _, KeyEvent k) {
     if (k is! KeyDownEvent && k is! KeyRepeatEvent) return KeyEventResult.ignored;
     final key = k.logicalKey;
-    if (k is KeyDownEvent && (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK)) {
-      e.playOrPause();
-    } else if (_frames && (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight)) {
-      _step(key == LogicalKeyboardKey.arrowRight); // frame mode: arrows step frames, not 10 s
-    } else if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
-      _skipBy(key == LogicalKeyboardKey.arrowRight);
-    } else if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
-      _setVolume(_volume + (key == LogicalKeyboardKey.arrowUp ? .05 : -.05));
-      _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume, _volume);
-    } else if (k is KeyDownEvent && (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.f11)) {
-      _toggleFullscreen();
-    } else if (k is KeyDownEvent && key == LogicalKeyboardKey.escape) {
-      _fullscreen ? _toggleFullscreen() : Navigator.of(context).maybePop();
-    } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyC && e.subtitleTracks.isNotEmpty) {
-      _toggleSubtitles();
-    } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyM) {
-      _toggleMute();
-    } else if (k is KeyDownEvent && key == LogicalKeyboardKey.keyS) {
-      _saveFrame();
-    } else if (key == LogicalKeyboardKey.comma || key == LogicalKeyboardKey.period) {
-      _step(key == LogicalKeyboardKey.period);
-    } else if (key == LogicalKeyboardKey.equal || key == LogicalKeyboardKey.add || key == LogicalKeyboardKey.numpadAdd) {
-      _zoomBy(1.25);
-    } else if (key == LogicalKeyboardKey.minus || key == LogicalKeyboardKey.numpadSubtract) {
-      _zoomBy(0.8);
-    } else if (k is KeyDownEvent && (key == LogicalKeyboardKey.digit0 || key == LogicalKeyboardKey.numpad0)) {
-      _zoomBy(0);
-    } else {
-      return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.escape) {
+      if (k is! KeyDownEvent) return KeyEventResult.handled;
+      if (_mini && Device.isDesktop) {
+        _toggleMini();
+      } else {
+        _fullscreen ? _toggleFullscreen() : Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
     }
-    _poke();
+    final keys = shortcutsOf(store), pressed = KeyCombo.pressed(k);
+    final a =
+        keys[pressed] ??
+        switch (key) {
+          LogicalKeyboardKey.keyK when !pressed.ctrl => PlayerAction.play,
+          LogicalKeyboardKey.f11 => PlayerAction.fullscreen,
+          LogicalKeyboardKey.add || LogicalKeyboardKey.numpadAdd => PlayerAction.zoomIn,
+          LogicalKeyboardKey.numpadSubtract => PlayerAction.zoomOut,
+          LogicalKeyboardKey.numpad0 => PlayerAction.zoomNormal,
+          _ => pressed.shift && !pressed.ctrl && !pressed.alt ? keys[KeyCombo(key)] : null,
+        };
+    if (a == null || !a.here || (k is KeyRepeatEvent && !a.repeats)) return KeyEventResult.ignored;
+    if (_can(a)) {
+      _run(a);
+      _poke();
+    }
     return KeyEventResult.handled;
   }
+
+  // ---- everything the player can do, for the buttons, More, the keys and the search
+
+  /// Whether [a] means anything for this video; what doesn't is left out of the menus.
+  bool _can(PlayerAction a) => switch (a) {
+    PlayerAction.subtitles => e.subtitleTracks.isNotEmpty,
+    PlayerAction.audioNext => e.audioTracks.length > 1,
+    PlayerAction.previous => _i > 0,
+    PlayerAction.next => _i < widget.items.length - 1,
+    PlayerAction.upNext => widget.items.length > 1,
+    PlayerAction.arrange => store.get(S.barLayout) == BarLayout.free,
+    _ => true,
+  };
+
+  /// Whether [a] is a switch that is on now.
+  bool _on(PlayerAction a) => switch (a) {
+    PlayerAction.repeat => store.get(S.videoRepeat) != LoopMode.off,
+    PlayerAction.abLoop => _loopA != null,
+    PlayerAction.sleep => sleepTimer.on,
+    PlayerAction.mirror => store.get(S.mirror),
+    PlayerAction.background => store.get(S.backgroundPlay),
+    PlayerAction.pip => _mini,
+    PlayerAction.frames => _frames,
+    PlayerAction.arrange => _arranging,
+    _ => false,
+  };
+
+  void _run(PlayerAction a) {
+    switch (a) {
+      case PlayerAction.play:
+        e.playOrPause();
+      case PlayerAction.back || PlayerAction.forward:
+        final forward = a == PlayerAction.forward;
+        _frames ? _step(forward) : _skipBy(forward); // frame mode: arrows step frames, not 10 s
+      case PlayerAction.previous:
+        _play(_i - 1);
+      case PlayerAction.next:
+        _play(_i + 1);
+      case PlayerAction.volumeUp || PlayerAction.volumeDown:
+        _setVolume(_volume + (a == PlayerAction.volumeUp ? .05 : -.05));
+        _showHint(_volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, '${(_volume * 100).round()}%', _volume / _maxVolume, _volume);
+      case PlayerAction.mute:
+        _toggleMute();
+      case PlayerAction.subtitles:
+        _toggleSubtitles();
+      case PlayerAction.tracks:
+        _tracks();
+      case PlayerAction.audioNext:
+        final at = e.audioTracks.indexWhere((t) => t.id == e.audioId), t = e.audioTracks[(at + 1) % e.audioTracks.length];
+        e.selectAudio(t.id);
+        _showHint(Icons.multitrack_audio_rounded, t.label);
+      case PlayerAction.fullscreen:
+        _toggleFullscreen();
+      case PlayerAction.pip:
+        _toggleMini();
+      case PlayerAction.speed:
+        _speed();
+      case PlayerAction.speedUp || PlayerAction.speedDown:
+        final r = roundSpeed(e.rate + (a == PlayerAction.speedUp ? speedStep : -speedStep));
+        e.setRate(r);
+        _showHint(Icons.speed_rounded, formatSpeed(r));
+      case PlayerAction.speedNormal:
+        e.setRate(1);
+        _showHint(Icons.speed_rounded, formatSpeed(1));
+      case PlayerAction.repeat:
+        final next = LoopMode.values[(store.get(S.videoRepeat).index + 1) % LoopMode.values.length];
+        store.set(S.videoRepeat, next);
+        _showHint(next == LoopMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded, repeatNames[next]!);
+      case PlayerAction.abLoop:
+        _pressLoop();
+      case PlayerAction.bookmark:
+        store.addBookmark(item.uri, Bookmark(e.position.value));
+        _showHint(Icons.bookmark_added_rounded, 'Bookmark at ${formatTime(e.position.value)}');
+      case PlayerAction.chapters:
+        _openSheet((ctx) => MarksSheet(engine: e, store: store, uri: item.uri));
+      case PlayerAction.sleep:
+        _openSheet((ctx) => SleepSheet(pause: _pauseForSleep, what: 'video'));
+      case PlayerAction.upNext:
+        _upNext();
+      case PlayerAction.picture:
+        _tuning();
+      case PlayerAction.fit:
+        _cycleFit();
+      case PlayerAction.mirror:
+        store.set(S.mirror, !store.get(S.mirror));
+        _pushZoom();
+      case PlayerAction.rotate:
+        _toggleRotate();
+      case PlayerAction.zoomIn:
+        _zoomBy(1.25);
+      case PlayerAction.zoomOut:
+        _zoomBy(0.8);
+      case PlayerAction.zoomNormal:
+        _zoomBy(0);
+      case PlayerAction.screenshot:
+        _saveFrame();
+      case PlayerAction.frames:
+        _toggleFrames();
+      case PlayerAction.framePrevious || PlayerAction.frameNext:
+        _step(a == PlayerAction.frameNext);
+      case PlayerAction.background:
+        store.set(S.backgroundPlay, !store.get(S.backgroundPlay));
+      case PlayerAction.share:
+        Device.share([item.uri]);
+      case PlayerAction.details:
+        _openSheet((_) => FileDetails(item: item, engine: e));
+      case PlayerAction.arrange:
+        setState(() => _arranging = !_arranging);
+        _poke();
+      case PlayerAction.settings:
+        _openSettings();
+      case PlayerAction.lock:
+        setState(() => _locked = true);
+      case PlayerAction.search:
+        _searchActions();
+    }
+  }
+
+  void _pauseForSleep() {
+    if (e.playing) e.playOrPause();
+  }
+
+  void _pressLoop() {
+    final at = e.position.value;
+    if (_loopA != null && _loopB == null && at - _loopA! > const Duration(milliseconds: 500)) {
+      _loopB = at;
+      e.setLoop(_loopA, _loopB);
+      _showHint(Icons.repeat_on_rounded, '${formatTime(_loopA!)} – ${formatTime(at)}');
+    } else if (_loopA == null) {
+      _loopA = at;
+      _showHint(Icons.repeat_on_rounded, 'From ${formatTime(at)}. Press again where it ends.');
+    } else {
+      _loopA = _loopB = null;
+      e.setLoop(null, null);
+      _showHint(Icons.repeat_rounded, 'Loop off');
+    }
+    setState(() {});
+  }
+
+  Future<void> _toggleMini() async {
+    final shape = e.isLandscape == false ? 9 / 16 : 16 / 9;
+    if (!Device.isDesktop) {
+      if (!await Device.enterPip(shape) && mounted) _showHint(Icons.picture_in_picture_alt_rounded, "This phone doesn't allow a small window");
+      return; // the phone tells us when it starts and ends
+    }
+    if (_fullscreen) _toggleFullscreen();
+    await Device.setMini(!_mini, shape);
+    if (mounted) setState(() => _mini = !_mini);
+  }
+
+  Future<void> _searchActions() async {
+    _sheet = true;
+    final a = await askAction(context, store, _can);
+    _sheet = false;
+    if (!mounted) return;
+    if (a != null) _run(a);
+    _poke();
+  }
+
+  void _more() => _openSheet(
+    (ctx) => ListenableBuilder(
+      listenable: Listenable.merge([store, sleepTimer, e]),
+      builder: (_, _) => MoreSheet(
+        store: store,
+        can: _can,
+        isOn: _on,
+        shown: {
+          PlayerAction.tracks,
+          if (_layout == BarLayout.rail) ...[PlayerAction.speed, PlayerAction.settings, PlayerAction.picture, PlayerAction.rotate] else ...playerButtons(store),
+        },
+        // These switch in place; the others open something, so More closes first.
+        onRun: (a) {
+          if (const {PlayerAction.repeat, PlayerAction.mirror, PlayerAction.background}.contains(a)) return _run(a);
+          Navigator.pop(ctx);
+          WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _run(a) : null);
+        },
+      ),
+    ),
+  );
+
+  bool _arranging = false; // free layout: the control groups can be dragged
 
   void _cycleFit() {
     final next = VideoFit.values[(store.get(S.fit).index + 1) % VideoFit.values.length];
@@ -670,6 +995,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       VideoFit.fit => 'Fit to screen',
       VideoFit.fill => 'Fill screen',
       VideoFit.stretch => 'Stretch',
+      VideoFit.wide => '16:9',
+      VideoFit.tv => '4:3',
+      VideoFit.cinema => '21:9',
     });
   }
 
@@ -699,24 +1027,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// The rest of the folder or group this video was opened from.
   void _upNext() => _openSheet(
-    (ctx) => ListView(
-      shrinkWrap: true,
-      children: [
-        const SectionHeader('Up next', icon: Icons.playlist_play_rounded),
-        for (final (i, v) in widget.items.indexed)
-          ListTile(
-            selected: i == _i,
-            leading: Thumb(item: v, store: store, width: 96),
-            title: Text(v.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-            subtitle: v.duration > Duration.zero ? Text(formatTime(v.duration)) : null,
-            trailing: i == _i ? const Icon(Icons.graphic_eq_rounded) : null,
-            onTap: () {
-              Navigator.pop(ctx);
-              if (i != _i) _play(i);
-            },
-          ),
-      ],
-    ),
+    (ctx) => _queueList((i) {
+      Navigator.pop(ctx);
+      if (i != _i) _play(i);
+    }),
+  );
+
+  Widget _queueList(void Function(int) onPick) => ListView.builder(
+    shrinkWrap: true,
+    itemCount: widget.items.length + 1,
+    itemBuilder: (_, row) {
+      if (row == 0) return const SectionHeader('Up next', icon: Icons.playlist_play_rounded);
+      final i = row - 1, v = widget.items[i];
+      return ListTile(
+        selected: i == _i,
+        leading: Thumb(item: v, store: store, width: 96),
+        title: Name(v.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        subtitle: v.duration > Duration.zero ? Text(formatTime(v.duration)) : null,
+        trailing: i == _i ? const Icon(Icons.graphic_eq_rounded) : null,
+        onTap: () => onPick(i),
+      );
+    },
   );
 
   /// The app's settings over the player; the video waits, and carries on when you come back.
@@ -887,9 +1218,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final fit = switch (store.get(S.fit)) {
       VideoFit.fit => BoxFit.contain,
       VideoFit.fill => BoxFit.cover,
-      VideoFit.stretch => BoxFit.fill,
+      _ => BoxFit.fill, // stretched to the screen, or to the box of the chosen shape
+    };
+    final shape = switch (store.get(S.fit)) {
+      VideoFit.wide => 16 / 9,
+      VideoFit.tv => 4 / 3,
+      VideoFit.cinema => 21 / 9,
+      _ => null,
     };
 
+    final studio = _layout == BarLayout.studio;
     final video = store.get(S.barLayout) == BarLayout.video; // the video-site look: flat controls straight on the picture
     final muteButton = _Btn(
       icon: e.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
@@ -983,49 +1321,40 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _poke();
     }
 
-    final subsOn = e.subtitleId != null;
+    Widget toolOf(PlayerAction a) {
+      final (icon, label) = switch (a) {
+        PlayerAction.subtitles =>
+          e.subtitleId != null ? (Icons.closed_caption_rounded, 'Turn subtitles off') : (Icons.closed_caption_off_outlined, 'Turn subtitles on'),
+        PlayerAction.repeat when store.get(S.videoRepeat) == LoopMode.one => (Icons.repeat_one_rounded, repeatNames[LoopMode.one]!),
+        _ => (a.icon, a.label),
+      };
+      final key = Device.isDesktop ? a.keyIn(store) : null;
+      return _Btn(
+        icon: icon,
+        label: key == null ? label : '$label (${key.label})',
+        lit: _on(a),
+        onTap: () {
+          _run(a);
+          _poke();
+        },
+      );
+    }
+
     final tools = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (!phoneVideo && e.subtitleTracks.isNotEmpty)
-          _Btn(
-            icon: subsOn ? Icons.closed_caption_rounded : Icons.closed_caption_off_outlined,
-            label: subsOn ? 'Turn subtitles off' : 'Turn subtitles on',
-            onTap: () {
-              _toggleSubtitles();
-              _poke();
-            },
-          ),
-        if (!video) muteButton,
-        _SpeedButton(rate: e.rate, onTap: _speed),
-        _Btn(
-          icon: Icons.aspect_ratio_rounded,
-          label: 'Screen fit',
-          onTap: () {
-            _cycleFit();
-            _poke();
-          },
-        ),
-        _Btn(icon: Icons.photo_camera_outlined, label: 'Screenshot${Device.isDesktop ? ' (S)' : ''}', onTap: _saveFrame),
-        _Btn(
-          icon: Icons.filter_frames_rounded,
-          label: 'Frame by frame',
-          onTap: () {
-            _toggleFrames();
-            _poke();
-          },
-        ),
-        if (phoneVideo) _Btn(icon: Icons.tune_rounded, label: 'Picture & sound', onTap: _tuning),
-        if (!phoneVideo) _Btn(icon: Icons.settings_outlined, label: 'Settings', onTap: _openSettings),
-        if (!phoneVideo)
-          _Btn(
-            icon: Icons.lock_open_rounded,
-            label: 'Lock controls',
-            onTap: () {
-              setState(() => _locked = true);
-              _poke();
-            },
-          ),
+        for (final a in playerButtons(store))
+          // The phone's video-site look has these at the top or in the corner; mute sits by its clock.
+          if (_can(a) &&
+              !(video && a == PlayerAction.mute) &&
+              !(phoneVideo && const {PlayerAction.subtitles, PlayerAction.settings, PlayerAction.lock}.contains(a)))
+            a == PlayerAction.mute
+                ? muteButton
+                : a == PlayerAction.speed
+                ? _SpeedButton(rate: e.rate, onTap: _speed)
+                : toolOf(a),
+        if (phoneVideo) toolOf(PlayerAction.picture),
+        _Btn(icon: Icons.more_horiz_rounded, label: 'More', onTap: _more, dot: _loopA != null || sleepTimer.on),
       ],
     );
 
@@ -1085,6 +1414,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             : null,
         atTop: top,
         previewUri: item.uri,
+        marks: _marks,
       ),
     );
     // The Centre layout puts the play controls in the middle of the picture, between the side sliders.
@@ -1114,94 +1444,108 @@ class _PlayerScreenState extends State<PlayerScreen> {
             body: Stack(
               fit: StackFit.expand,
               children: [
-                Listener(
-                  onPointerDown: _fingerDown,
-                  onPointerMove: _fingerMove,
-                  onPointerUp: _fingerUp,
-                  onPointerCancel: _fingerUp,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onLongPressStart: gestures ? _holdStart : null,
-                    onLongPressEnd: gestures ? (_) => _holdEnd() : null,
-                    onLongPressCancel: gestures ? _holdEnd : null,
-                    onDoubleTapDown: gestures ? (d) => _tapX = d.localPosition.dx : null,
-                    onDoubleTap: gestures
-                        ? () {
-                            if (Device.isDesktop) return _toggleFullscreen(); // double-click means full screen on a computer
-                            final w = context.size!.width, x = _tapX ?? w / 2;
-                            if (x < w / 3) {
-                              _skipBy(false);
-                            } else if (x > w * 2 / 3) {
-                              _skipBy(true);
-                            } else {
-                              e.playOrPause();
+                Padding(
+                  padding: studio ? StudioFrame.insets(store) : EdgeInsets.zero,
+                  child: Listener(
+                    onPointerDown: _fingerDown,
+                    onPointerMove: _fingerMove,
+                    onPointerUp: _fingerUp,
+                    onPointerCancel: _fingerUp,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPressStart: gestures ? _holdStart : null,
+                      onLongPressEnd: gestures ? (_) => _holdEnd() : null,
+                      onLongPressCancel: gestures ? _holdEnd : null,
+                      onDoubleTapDown: gestures ? (d) => _tapX = d.localPosition.dx : null,
+                      onDoubleTap: gestures
+                          ? () {
+                              if (Device.isDesktop) return _toggleFullscreen(); // double-click means full screen on a computer
+                              final w = context.size!.width, x = _tapX ?? w / 2;
+                              if (x < w / 3) {
+                                _skipBy(false);
+                              } else if (x > w * 2 / 3) {
+                                _skipBy(true);
+                              } else {
+                                e.playOrPause();
+                              }
                             }
-                          }
-                        : null,
-                    onHorizontalDragStart: gestures ? (d) => _dragStart(d, Axis.horizontal) : null,
-                    onHorizontalDragUpdate: gestures ? _dragUpdate : null,
-                    onHorizontalDragEnd: gestures ? _dragEnd : null,
-                    onVerticalDragStart: gestures ? (d) => _dragStart(d, Axis.vertical) : null,
-                    onVerticalDragUpdate: gestures ? _dragUpdate : null,
-                    onVerticalDragEnd: gestures ? _dragEnd : null,
-                    child: Stack(
-                      key: _picKey,
-                      fit: StackFit.expand,
-                      children: [
-                        e.buildView(look: look, fit: fit),
-                        // The subtitles are drawn here, so they can glide above the controls and be held and slid exactly where they are.
-                        if (subtitlesOn)
-                          Positioned.fill(
-                            child: LayoutBuilder(
-                              builder: (_, c) => Align(
-                                alignment: Alignment.bottomCenter,
-                                child: AnimatedPadding(
-                                  duration: st.animate && _subDrag == null ? const Duration(milliseconds: 200) : Duration.zero,
-                                  curve: Curves.easeOutCubic,
-                                  padding: EdgeInsets.fromLTRB(16, 0, 16, _subBase + c.maxHeight * liftPct / 100 + raise),
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onVerticalDragStart: gestures && _zoom <= 1.001 ? (_) => _subDragStart(store.get(S.subtitleLift)) : null,
-                                    onVerticalDragUpdate: gestures && _zoom <= 1.001 ? (d) => _subDragUpdate(d.delta.dy) : null,
-                                    onVerticalDragEnd: gestures && _zoom <= 1.001 ? (_) => _subDragEnd() : null,
-                                    onVerticalDragCancel: gestures && _zoom <= 1.001 ? _subDragEnd : null,
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: e.buildSubtitles(look: look, area: Size(c.maxWidth, c.maxHeight)),
+                          : null,
+                      onHorizontalDragStart: gestures ? (d) => _dragStart(d, Axis.horizontal) : null,
+                      onHorizontalDragUpdate: gestures ? _dragUpdate : null,
+                      onHorizontalDragEnd: gestures ? _dragEnd : null,
+                      onVerticalDragStart: gestures ? (d) => _dragStart(d, Axis.vertical) : null,
+                      onVerticalDragUpdate: gestures ? _dragUpdate : null,
+                      onVerticalDragEnd: gestures ? _dragEnd : null,
+                      child: Stack(
+                        key: _picKey,
+                        fit: StackFit.expand,
+                        children: [
+                          Transform.flip(
+                            flipX: store.get(S.mirror),
+                            flipY: store.get(S.upsideDown),
+                            child: shape == null
+                                ? e.buildView(look: look, fit: fit)
+                                : Center(
+                                    child: AspectRatio(
+                                      aspectRatio: shape,
+                                      child: e.buildView(look: look, fit: fit),
                                     ),
                                   ),
-                                ),
-                              ),
-                            ),
                           ),
-                        if (e.buffering) const Center(child: CircularProgressIndicator()),
-                        if (_holding)
-                          IgnorePointer(
-                            child: SafeArea(
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: Tokens.pad * 2),
-                                  child: Glass(
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: Tokens.pad, vertical: Tokens.gap / 2),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(Icons.fast_forward_rounded, size: 20),
-                                          const SizedBox(width: Tokens.gap),
-                                          Text(formatSpeed(store.get(S.holdSpeed))),
-                                        ],
+                          // The subtitles are drawn here, so they can glide above the controls and be held and slid exactly where they are.
+                          if (subtitlesOn)
+                            Positioned.fill(
+                              child: LayoutBuilder(
+                                builder: (_, c) => Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: AnimatedPadding(
+                                    duration: st.animate && _subDrag == null ? const Duration(milliseconds: 200) : Duration.zero,
+                                    curve: Curves.easeOutCubic,
+                                    padding: EdgeInsets.fromLTRB(16, 0, 16, _subBase + c.maxHeight * liftPct / 100 + raise),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onVerticalDragStart: gestures && _zoom <= 1.001 ? (_) => _subDragStart(store.get(S.subtitleLift)) : null,
+                                      onVerticalDragUpdate: gestures && _zoom <= 1.001 ? (d) => _subDragUpdate(d.delta.dy) : null,
+                                      onVerticalDragEnd: gestures && _zoom <= 1.001 ? (_) => _subDragEnd() : null,
+                                      onVerticalDragCancel: gestures && _zoom <= 1.001 ? _subDragEnd : null,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: e.buildSubtitles(look: look, area: Size(c.maxWidth, c.maxHeight)),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        if (_skip != null) _SkipFx(event: _skip!, style: store.get(S.skipAnimation)),
-                        if (_hint != null) Center(child: _HintPill(hint: _hint!)),
-                      ],
+                          if (e.buffering) const Center(child: CircularProgressIndicator()),
+                          if (_holding)
+                            IgnorePointer(
+                              child: SafeArea(
+                                child: Align(
+                                  alignment: Alignment.topCenter,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(top: Tokens.pad * 2),
+                                    child: Glass(
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: Tokens.pad, vertical: Tokens.gap / 2),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(Icons.fast_forward_rounded, size: 20),
+                                            const SizedBox(width: Tokens.gap),
+                                            Text(formatSpeed(store.get(S.holdSpeed))),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (_skip != null) _SkipFx(event: _skip!, style: store.get(S.skipAnimation)),
+                          if (_hint != null) Center(child: _HintPill(hint: _hint!)),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1240,7 +1584,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   onEnd: () {
                     if (!_ui && mounted) setState(() => _gone = true);
                   },
-                  child: _gone && !_ui
+                  child: _mini
+                      ? _miniControls()
+                      : studio
+                      ? _studio(topRow: topRow, tools: tools, transport: transportOf())
+                      : _gone && !_ui
                       ? const SizedBox.expand()
                       // One shared blur pass for all the frosted panels, not one per panel per video frame.
                       : BackdropGroup(
@@ -1272,7 +1620,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                               child: _Btn(icon: Icons.lock_rounded, label: 'Unlock controls', onTap: () => setState(() => _locked = false)),
                                             ),
                                           )
-                                        : _controls(topRow: topRow, bar: bar, middle: middle, top: top, beside: roomy),
+                                        : switch (_layout) {
+                                            BarLayout.rail => _rail(toolOf),
+                                            BarLayout.free => _free(topRow, transportOf(), tools, roomy),
+                                            _ => _controls(topRow: topRow, bar: bar, middle: middle, top: top, beside: roomy),
+                                          },
                                   ),
                                 ),
                               ],
@@ -1294,6 +1646,217 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _showHint(Icons.lock_rounded, 'Locked. Tap the lock to unlock.');
       },
       child: player,
+    );
+  }
+
+  /// The small window: just play, and on a computer the way back. A phone draws its own buttons over its small window.
+  Widget _miniControls() => !Device.isDesktop
+      ? const SizedBox.expand()
+      : IgnorePointer(
+          ignoring: !_ui,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Center(
+                child: Glass(
+                  circle: true,
+                  child: _Btn(icon: e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, label: e.playing ? 'Pause' : 'Play', onTap: e.playOrPause),
+                ),
+              ),
+              Align(
+                alignment: Alignment.topRight,
+                child: Padding(
+                  padding: const EdgeInsets.all(Tokens.gap),
+                  child: Glass(
+                    child: _Btn(icon: Icons.open_in_full_rounded, label: 'Back to the full window', onTap: _toggleMini),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+  PlayerTimeline _bar({bool bare = false, bool upright = false}) => PlayerTimeline(
+    engine: e,
+    store: store,
+    onScrub: _poke,
+    curved: !upright && store.get(S.progressStyle) == ProgressStyle.curved,
+    previewUri: upright ? null : item.uri,
+    bare: bare,
+    marks: _marks,
+  );
+
+  Widget _rail(Widget Function(PlayerAction) toolOf) {
+    final left = store.get(S.railLeft);
+    final rail = RailControls(
+      engine: e,
+      timeline: _bar(bare: true, upright: true),
+      top: [toolOf(PlayerAction.settings), toolOf(PlayerAction.speed)],
+      essential: [
+        _Btn(
+          icon: e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          label: e.playing ? 'Pause' : 'Play',
+          lit: true,
+          onTap: () {
+            e.playOrPause();
+            _poke();
+          },
+        ),
+        _tracksButton(),
+        _Btn(icon: Icons.more_horiz_rounded, label: 'More', onTap: _more, dot: _loopA != null || sleepTimer.on),
+      ],
+      skips: [toolOf(PlayerAction.back), toolOf(PlayerAction.forward)],
+      bottom: [
+        if (widget.items.length > 1) toolOf(PlayerAction.upNext),
+        toolOf(PlayerAction.picture),
+        toolOf(Device.isDesktop ? PlayerAction.fullscreen : PlayerAction.rotate),
+        _Btn(icon: Icons.swap_horiz_rounded, label: 'Move to the other side', onTap: () => store.set(S.railLeft, !left)),
+      ],
+    );
+    final rest = Expanded(
+      child: _controls(
+        topRow: Row(
+          children: [
+            Glass(
+              circle: true,
+              child: _Btn(icon: Icons.arrow_back_rounded, label: 'Back to library', onTap: () => Navigator.of(context).maybePop()),
+            ),
+            const SizedBox(width: Tokens.gap),
+            Flexible(
+              child: Glass(
+                padding: const EdgeInsets.symmetric(horizontal: Tokens.pad, vertical: Tokens.gap),
+                child: _TitleBlock(title: item.name, engine: e),
+              ),
+            ),
+          ],
+        ),
+        bar: const SizedBox(),
+        middle: const SizedBox(),
+        top: false,
+        beside: true,
+      ),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: left ? [rail, const SizedBox(width: Tokens.pad), rest] : [rest, const SizedBox(width: Tokens.pad), rail],
+    );
+  }
+
+  Widget _free(Widget topRow, Widget transport, Widget tools, bool roomy) => Column(
+    children: [
+      topRow,
+      const SizedBox(height: Tokens.gap),
+      Expanded(
+        child: LayoutBuilder(
+          builder: (context, box) => FreeControls(
+            store: store,
+            arranging: _arranging,
+            onDone: () => _run(PlayerAction.arrange),
+            groups: {
+              'title': ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: box.maxWidth * (roomy ? .4 : 1)),
+                child: Glass(
+                  padding: const EdgeInsets.symmetric(horizontal: Tokens.pad, vertical: Tokens.gap),
+                  child: _TitleBlock(title: item.name, engine: e),
+                ),
+              ),
+              'transport': FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Glass(child: transport),
+              ),
+              'timeline': SizedBox(
+                width: math.min(box.maxWidth, roomy ? Tokens.barMaxWidth * .75 : box.maxWidth),
+                child: Glass(
+                  padding: const EdgeInsets.symmetric(horizontal: Tokens.pad, vertical: Tokens.gap / 2),
+                  child: _bar(),
+                ),
+              ),
+              'tools': ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: box.maxWidth * (roomy ? .55 : 1)),
+                child: Glass(
+                  child: FittedBox(fit: BoxFit.scaleDown, child: tools),
+                ),
+              ),
+            },
+          ),
+        ),
+      ),
+    ],
+  );
+
+  /// Hours, minutes, seconds and the frame, as editors write it.
+  String _timecode(Duration at) {
+    final fps = _fps <= 0 ? 25.0 : _fps, s = at.inMilliseconds / 1000;
+    String two(int n) => '$n'.padLeft(2, '0');
+    return '${two(at.inHours)}:${two(at.inMinutes % 60)}:${two(at.inSeconds % 60)}:${two(((s - s.floor()) * fps).floor())}';
+  }
+
+  double _fps = 0;
+  String? _fpsFor;
+
+  Widget _studio({required Widget topRow, required Widget tools, required Widget transport}) {
+    if (_fpsFor != item.uri && _opened) {
+      _fpsFor = item.uri;
+      e.stats().then((s) => mounted ? setState(() => _fps = double.tryParse(s['container-fps'] ?? '') ?? 0) : null);
+    }
+    return StudioFrame(
+      store: store,
+      top: Stack(
+        alignment: Alignment.center,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 280), // clear of the buttons on both ends
+            child: Name(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleMedium),
+          ),
+          topRow,
+        ],
+      ),
+      list: _queueList((i) => _play(i)),
+      pages: [
+        (
+          'Audio & subtitles',
+          Icons.subtitles_outlined,
+          TracksSheet(engine: e, onAddFile: _addSubtitleFile, onAutoSync: _cues == null ? null : _autoSync, status: _syncStatus),
+        ),
+        ('Picture & sound', Icons.tune_rounded, _TuningSheet(engine: e, store: store, apply: _applyTuning)),
+        ('Chapters & bookmarks', Icons.bookmarks_outlined, MarksSheet(engine: e, store: store, uri: item.uri, inPanel: true)),
+        ('File details', Icons.info_outline_rounded, FileDetails(key: ValueKey(item.uri), item: item, engine: e)),
+      ],
+      deck: Column(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 150,
+                  child: ValueListenableBuilder(
+                    valueListenable: e.position,
+                    builder: (context, at, _) =>
+                        Text(_timecode(at), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+                  ),
+                ),
+                _Btn(icon: Icons.chevron_left_rounded, label: 'Previous frame', onTap: () => _step(false)),
+                Flexible(
+                  child: FittedBox(fit: BoxFit.scaleDown, child: transport),
+                ),
+                _Btn(icon: Icons.chevron_right_rounded, label: 'Next frame', onTap: () => _step(true)),
+                const SizedBox(width: Tokens.pad),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(fit: BoxFit.scaleDown, child: tools),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _bar(bare: true),
+          SizedBox(
+            height: 52,
+            child: StudioLanes(engine: e, marks: _marks, pad: _ArcPainter.pad),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1483,7 +2046,7 @@ class _SideSlider extends StatelessWidget {
             children: [
               Expanded(
                 child: Semantics(
-                  label: label,
+                  label: tr(label),
                   value: '${(value * max * 100).round()}%',
                   child: LevelBar(fill: value, color: color, vertical: true, thickness: 10, mark: max > 1, markAt: 1 / max, onChanged: onChanged),
                 ),
@@ -1598,10 +2161,10 @@ class _SpeedButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final normal = (rate * 100).round() == 100;
     return Semantics(
-      label: 'Playback speed ${formatSpeed(rate)}',
+      label: tr('Playback speed ${formatSpeed(rate)}'),
       button: true,
       child: Tooltip(
-        message: 'Playback speed',
+        message: tr('Playback speed'),
         child: InkResponse(
           onTap: onTap,
           radius: 24,
@@ -1657,10 +2220,16 @@ class _TitleBlock extends StatelessWidget {
           builder: (context, pos, _) {
             final left = engine.duration - pos;
             if (engine.duration <= Duration.zero || left <= Duration.zero) return const SizedBox();
+            final chapter = chapterAt(engine.chapters, pos)?.title;
             final end = DateTime.now().add(left * (1 / (engine.rate <= 0 ? 1 : engine.rate)));
             final at = MaterialLocalizations.of(context)
                 .formatTimeOfDay(TimeOfDay.fromDateTime(end), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
-            return Text('Ends at $at', maxLines: 1, style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant));
+            return Text(
+              chapter == null ? 'Ends at $at' : '$chapter  ·  Ends at $at',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+            );
           },
         ),
       ],
@@ -1709,10 +2278,10 @@ class _Transport extends StatelessWidget {
       _ => (Icons.fast_rewind_rounded, Icons.fast_forward_rounded),
     };
     Widget btn(IconData icon, String label, VoidCallback? onTap) =>
-        IconButton(tooltip: label, iconSize: st.icon * scale, color: onVideo ? Colors.white : cs.onSurface, onPressed: onTap, icon: Icon(icon));
+        IconButton(tooltip: tr(label), iconSize: st.icon * scale, color: onVideo ? Colors.white : cs.onSurface, onPressed: onTap, icon: Icon(icon));
     if (plain && large) {
       Widget round(IconData icon, String label, VoidCallback? onTap, double size) => IconButton(
-        tooltip: label,
+        tooltip: tr(label),
         iconSize: size * .55,
         color: Colors.white,
         disabledColor: Colors.white38,
@@ -1769,7 +2338,7 @@ class _Transport extends StatelessWidget {
           dimension: st.playSize * scale,
           child: IconButton(
             style: IconButton.styleFrom(backgroundColor: cs.primary.withValues(alpha: 0.22)),
-            tooltip: e.playing ? 'Pause' : 'Play',
+            tooltip: tr(e.playing ? 'Pause' : 'Play'),
             iconSize: st.icon * 1.4 * scale,
             color: Colors.white,
             icon: Icon(e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
@@ -1809,7 +2378,9 @@ class _StageBar extends StatelessWidget {
     this.more,
     required this.atTop,
     this.previewUri,
+    this.marks = const TimelineMarks(),
   });
+  final TimelineMarks marks;
   final PlaybackEngine engine;
   final AppStore store;
   final Widget transport;
@@ -1833,6 +2404,7 @@ class _StageBar extends StatelessWidget {
       onScrub: onUse,
       curved: curved,
       previewUri: previewUri,
+      marks: marks,
       bare: store.get(S.barLayout) == BarLayout.video,
     );
     Widget panel(List<Widget> children) => ConstrainedBox(
@@ -1890,7 +2462,8 @@ class _StageBar extends StatelessWidget {
                   ],
                 ),
               ]),
-      BarLayout.stacked => panel([?head, transport, timeline, info]),
+      // The last three have their own frames (player_layouts.dart); this is what Studio falls back to on a small screen.
+      BarLayout.stacked || BarLayout.rail || BarLayout.free || BarLayout.studio => panel([?head, transport, timeline, info]),
       BarLayout.floating => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1994,7 +2567,17 @@ class _OnPicture extends StatelessWidget {
 }
 
 class PlayerTimeline extends StatefulWidget {
-  const PlayerTimeline({super.key, required this.engine, required this.store, required this.onScrub, required this.curved, this.previewUri, this.bare = false});
+  const PlayerTimeline({
+    super.key,
+    required this.engine,
+    required this.store,
+    required this.onScrub,
+    required this.curved,
+    this.previewUri,
+    this.bare = false,
+    this.marks = const TimelineMarks(),
+  });
+  final TimelineMarks marks; // chapters, bookmarks and the A–B loop, drawn on the bar
   final bool bare; // no clock under the bar (the caller shows the time itself)
   final PlaybackEngine engine;
   final AppStore store;
@@ -2160,7 +2743,7 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
             ? LayoutBuilder(
                 builder: (context, c) => Semantics(
                   slider: true,
-                  label: 'Position',
+                  label: tr('Position'),
                   value: formatTime(now),
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
@@ -2205,7 +2788,22 @@ class _PlayerTimelineState extends State<PlayerTimeline> {
                 overlayChildBuilder: (_) => _preview(previewFrac, c.maxWidth, previewAt),
                 child: CompositedTransformTarget(
                   link: _link,
-                  child: MouseRegion(onHover: (h) => _hoverAt(h.localPosition.dx, c.maxWidth, max), onExit: (_) => _hoverEnd(), child: track),
+                  child: MouseRegion(
+                    onHover: (h) => _hoverAt(h.localPosition.dx, c.maxWidth, max),
+                    onExit: (_) => _hoverEnd(),
+                    child: widget.marks.isEmpty || max <= 0
+                        ? track
+                        : CustomPaint(
+                            foregroundPainter: _MarksPainter(
+                              widget.marks,
+                              max,
+                              curved: widget.curved,
+                              color: t.colorScheme.onSurface,
+                              accent: t.colorScheme.primary,
+                            ),
+                            child: track,
+                          ),
+                  ),
                 ),
               ),
             ),
@@ -2236,7 +2834,7 @@ class _ArcPainter extends CustomPainter {
   final bool glow;
 
   // Quadratic curve whose control point sits at mid-width, so x moves linearly with t and taps map straight to time.
-  Offset _at(Size s, double t) {
+  static Offset _at(Size s, double t) {
     final p0 = Offset(pad, s.height - pad), p1 = Offset(s.width / 2, -s.height * 0.35), p2 = Offset(s.width - pad, s.height - pad);
     final u = 1 - t;
     return p0 * (u * u) + p1 * (2 * u * t) + p2 * (t * t);
@@ -2288,6 +2886,46 @@ class _ArcPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ArcPainter o) => o.progress != progress || o.color != color || o.thickness != thickness || o.glow != glow;
+}
+
+/// Chapter starts as small gaps, bookmarks as dots and the A–B loop as a band, on the straight or the curved bar.
+class _MarksPainter extends CustomPainter {
+  _MarksPainter(this.marks, this.max, {required this.curved, required this.color, required this.accent});
+  final TimelineMarks marks;
+  final double max; // ms
+  final bool curved;
+  final Color color, accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    Offset at(Duration d) {
+      final t = (d.inMilliseconds / max).clamp(0.0, 1.0);
+      return curved ? _ArcPainter._at(size, t) : Offset(_ArcPainter.pad + t * (size.width - _ArcPainter.pad * 2), size.height / 2);
+    }
+
+    final paint = Paint()
+      ..color = accent
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    if (marks.loop case (final a, final b)) {
+      for (final edge in [a, ?b]) {
+        canvas.drawLine(at(edge) - const Offset(0, 9), at(edge) + const Offset(0, 9), paint);
+      }
+      if (b != null && !curved) canvas.drawLine(at(a) + const Offset(0, 9), at(b) + const Offset(0, 9), paint);
+    }
+    paint
+      ..color = color
+      ..strokeWidth = 2;
+    for (final c in marks.chapters.where((c) => c.start > Duration.zero)) {
+      canvas.drawLine(at(c.start) - const Offset(0, 5), at(c.start) + const Offset(0, 5), paint);
+    }
+    for (final b in marks.bookmarks) {
+      canvas.drawCircle(at(b) - const Offset(0, 11), 3.5, paint..color = accent);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MarksPainter old) => true; // rebuilt with the clock anyway, four times a second at most
 }
 
 /// Feedback for skipping, in the style the user picked.
@@ -2456,7 +3094,8 @@ class _SkipFxState extends State<_SkipFx> with SingleTickerProviderStateMixin {
 }
 
 class _Btn extends StatelessWidget {
-  const _Btn({required this.icon, required this.label, required this.onTap, this.dot = false});
+  const _Btn({required this.icon, required this.label, required this.onTap, this.dot = false, this.lit = false});
+  final bool lit; // a switch that is on
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
@@ -2466,9 +3105,10 @@ class _Btn extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return IconButton(
-      tooltip: label,
+      tooltip: tr(label),
       iconSize: ShowBoStyle.of(context).icon,
-      color: cs.onSurface,
+      color: lit ? cs.primary : cs.onSurface,
+      isSelected: lit ? true : null,
       onPressed: onTap,
       icon: Badge(isLabelVisible: dot, smallSize: Tokens.dot, backgroundColor: cs.primary, child: Icon(icon)),
     );
@@ -2495,9 +3135,9 @@ class TracksSheet extends StatelessWidget {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(tooltip: '$label earlier', icon: const Icon(Icons.remove_rounded), onPressed: () => set(d - const Duration(milliseconds: 100))),
+              IconButton(tooltip: tr('$label earlier'), icon: const Icon(Icons.remove_rounded), onPressed: () => set(d - const Duration(milliseconds: 100))),
               SizedBox(width: 64, child: Text('${(d.inMilliseconds / 1000).toStringAsFixed(1)} s', textAlign: TextAlign.center)),
-              IconButton(tooltip: '$label later', icon: const Icon(Icons.add_rounded), onPressed: () => set(d + const Duration(milliseconds: 100))),
+              IconButton(tooltip: tr('$label later'), icon: const Icon(Icons.add_rounded), onPressed: () => set(d + const Duration(milliseconds: 100))),
             ],
           ),
         );
@@ -2581,9 +3221,18 @@ class _TuningSheet extends StatelessWidget {
               ChoiceRow<VideoFit>(
                 label: 'Fit',
                 value: store.get(S.fit),
-                options: const [(VideoFit.fit, 'Fit'), (VideoFit.fill, 'Fill & crop'), (VideoFit.stretch, 'Stretch')],
+                options: const [
+                  (VideoFit.fit, 'Fit'),
+                  (VideoFit.fill, 'Fill & crop'),
+                  (VideoFit.stretch, 'Stretch'),
+                  (VideoFit.wide, '16:9'),
+                  (VideoFit.tv, '4:3'),
+                  (VideoFit.cinema, '21:9'),
+                ],
                 onChanged: (v) => store.set(S.fit, v),
               ),
+              SwitchListTile(title: const Text('Mirror'), value: store.get(S.mirror), onChanged: (v) => store.set(S.mirror, v)),
+              SwitchListTile(title: const Text('Upside down'), value: store.get(S.upsideDown), onChanged: (v) => store.set(S.upsideDown, v)),
               pic('Brightness', S.brightness),
               pic('Contrast', S.contrast),
               pic('Saturation', S.saturation),
@@ -2607,6 +3256,13 @@ class _TuningSheet extends StatelessWidget {
                 subtitle: Text(store.get(S.eqOn) ? '10 bands, presets, bass, balance, width' : 'Off'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => EqualizerSheet.show(context, store, apply),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.compress_rounded),
+                title: const Text('Even out loudness'),
+                subtitle: const Text('Quiet talking up, loud scenes down. Starts a little after a film opens, once its sound has been measured.'),
+                value: store.get(S.evenVolume),
+                onChanged: (v) => store.set(S.evenVolume, v),
               ),
               const SizedBox(height: Tokens.pad),
             ],
@@ -2639,7 +3295,7 @@ class _ErrorBanner extends StatelessWidget {
                 Flexible(
                   child: Text(message, style: TextStyle(color: cs.onSurface)),
                 ),
-                IconButton(tooltip: 'Close', icon: const Icon(Icons.close_rounded), onPressed: onClose),
+                IconButton(tooltip: tr('Close'), icon: const Icon(Icons.close_rounded), onPressed: onClose),
               ],
             ),
           ),

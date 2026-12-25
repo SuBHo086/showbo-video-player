@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:showbo/engine/playback_engine.dart';
 import 'package:showbo/ui/speed_sheet.dart';
 
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+import 'fake_engine_bits.dart';
+
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   double _rate = 1;
   @override
   double get rate => _rate;

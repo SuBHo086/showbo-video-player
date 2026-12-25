@@ -15,6 +15,7 @@ class VideoItem {
     required this.size,
     required this.width,
     required this.height,
+    this.modified,
   });
 
   factory VideoItem.fromMap(Map<Object?, Object?> m) => VideoItem(
@@ -26,6 +27,10 @@ class VideoItem {
     size: (m['size'] as num?)?.toInt() ?? 0,
     width: (m['width'] as num?)?.toInt() ?? 0,
     height: (m['height'] as num?)?.toInt() ?? 0,
+    modified: switch ((m['modified'] as num?)?.toInt() ?? 0) {
+      > 0 && final s => DateTime.fromMillisecondsSinceEpoch(s * 1000),
+      _ => null,
+    },
   );
 
   final int id;
@@ -36,6 +41,7 @@ class VideoItem {
   final int size;
   final int width;
   final int height;
+  final DateTime? modified; // when the file last changed
 
   /// "1080p", "4K"… from the shorter side, so portrait clips read the same as landscape ones.
   String? get quality {
@@ -98,6 +104,7 @@ class OpenedFile {
   final String uri;
   final String name;
   final bool audio;
+  bool get subtitle => const {'srt', 'vtt', 'ass', 'ssa'}.contains(name.split('.').last.toLowerCase());
 }
 
 /// How loud each frequency band is over time, measured from the song itself on the device.
@@ -307,12 +314,17 @@ class Device {
 
   static void Function(String, Duration)? _onMedia;
   static void Function(OpenedFile)? _onOpened;
+
+  /// The open player takes subtitle files dropped on the window; null while none is open.
+  static void Function(OpenedFile file)? onSubtitle;
   static void _listen() => _ch.setMethodCallHandler((call) async {
     switch (call.arguments) {
       case {'action': final String a, 'position': final num p} when call.method == 'mediaAction':
         _onMedia?.call(a, Duration(milliseconds: p.toInt()));
       case final Map<Object?, Object?> m when call.method == 'opened':
         _onOpened?.call(OpenedFile.fromMap(m));
+      case {'on': final bool on} when call.method == 'pip':
+        _onPip?.call(on);
     }
   });
 
@@ -352,6 +364,67 @@ class Device {
     final m = await _ch.invokeMapMethod<String, Object?>('spectrum', {'uri': uri, 'long': true});
     return m == null ? null : SpectrumData((m['fps'] as num).toInt(), (m['bands'] as num).toInt(), m['data'] as Uint8List);
   }
+
+  // ---- small window, sharing, file details
+
+  /// Phones: called when the picture-in-picture window opens or closes.
+  static void Function(bool on)? _onPip;
+  static set onPip(void Function(bool)? f) {
+    _onPip = f;
+    _listen();
+  }
+
+  /// Phones: shrinks the video to the system's small window. False if the phone doesn't allow it.
+  static Future<bool> enterPip(double shape) async => await _ch.invokeMethod<bool>('enterPip', {'shape': shape}) ?? false;
+
+  /// Phones: whether leaving the app shrinks it to the small window by itself.
+  static Future<void> setPipOnLeave(bool on) async {
+    try {
+      await _ch.invokeMethod('pipOnLeave', {'value': on});
+    } on MissingPluginException {
+      return; // tests
+    }
+  }
+
+  /// Computers: a small window that stays above the others, or back to the window as it was.
+  static Future<void> setMini(bool on, [double shape = 16 / 9]) => _ch.invokeMethod('setMini', {'value': on, 'shape': shape});
+
+  /// The system's own share window for these files.
+  static Future<bool> share(List<String> uris) async => await _ch.invokeMethod<bool>('share', {'uris': uris}) ?? false;
+
+  /// Computers: opens the file's folder with the file selected.
+  static Future<void> showInFolder(String uri) => _ch.invokeMethod('showInFolder', {'uri': uri});
+
+  /// Where the file is and when it last changed; empty if the system won't say.
+  static Future<({String path, DateTime? modified})> whereIs(String uri) async {
+    if (isDesktop) {
+      final path = Uri.parse(uri).toFilePath();
+      final at = await File(path).lastModified().then<DateTime?>((t) => t).catchError((_) => null);
+      return (path: path, modified: at);
+    }
+    final m = await _ch.invokeMapMethod<String, Object?>('whereIs', {'uri': uri}) ?? const {};
+    final at = (m['modified'] as num?)?.toInt() ?? 0;
+    return (path: m['path'] as String? ?? '', modified: at > 0 ? DateTime.fromMillisecondsSinceEpoch(at * 1000) : null);
+  }
+
+  /// Phones: subtitle files named like the video in its folder, best match first. Android lets ShowBo see them only in folders
+  /// the user allowed with [allowSubtitleFolder] (Android 9 and older: anywhere).
+  static Future<List<(String, Uint8List)>> subtitlesBeside(String uri) async {
+    try {
+      final l = await _ch.invokeListMethod<Map<Object?, Object?>>('subtitlesBeside', {'uri': uri}) ?? const [];
+      return [for (final m in l) (m['name'] as String, m['bytes'] as Uint8List)];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Phones: asks for a folder whose subtitle files may be read. Returns the folders allowed so far.
+  static Future<List<String>> allowSubtitleFolder() async => await _ch.invokeListMethod<String>('allowSubtitleFolder') ?? const [];
+  static Future<List<String>> subtitleFolders() async => await _ch.invokeListMethod<String>('subtitleFolders') ?? const [];
+  static Future<void> forgetSubtitleFolder(String name) => _ch.invokeMethod('forgetSubtitleFolder', {'name': name});
+
+  /// Asks for the device's own screen lock (PIN, fingerprint, Windows Hello): 'ok', 'no', or 'none' if it has none.
+  static Future<String> confirmOwner(String why) async => await _ch.invokeMethod<String>('confirmOwner', {'why': why}) ?? 'no';
 
   static Future<List<VideoItem>> videos() async {
     final list = await _ch.invokeListMethod<Map<Object?, Object?>>('videos') ?? const [];

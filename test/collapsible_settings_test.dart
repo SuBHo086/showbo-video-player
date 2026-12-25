@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:showbo/store/app_store.dart';
 import 'package:showbo/ui/tokens.dart';
+import 'package:showbo/ui/lang.dart';
 import 'package:showbo/ui/settings_screen.dart';
 import 'package:showbo/ui/widgets.dart';
 

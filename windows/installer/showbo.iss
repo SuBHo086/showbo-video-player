@@ -2,7 +2,7 @@
 ; Per-user install: no administrator prompt, Start menu entry, optional desktop shortcut, uninstall from Settings > Apps.
 ; Run `flutter build windows --release` first; the version below must match pubspec.yaml.
 
-#define AppVersion "0.8.23"
+#define AppVersion "0.8.24"
 #define Build "..\..\build\windows\x64\runner\Release"
 #define Crt "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT"
 
@@ -34,6 +34,15 @@ OutputBaseFilename=ShowBo-{#AppVersion}-Setup
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+
+; Left by 0.8.23 and older; the engine no longer uses them.
+[InstallDelete]
+Type: files; Name: "{app}\libEGL.dll"
+Type: files; Name: "{app}\libGLESv2.dll"
+Type: files; Name: "{app}\d3dcompiler_47.dll"
+Type: files; Name: "{app}\vk_swiftshader.dll"
+Type: files; Name: "{app}\vulkan-1.dll"
+Type: files; Name: "{app}\zlib.dll"
 
 [Files]
 Source: "{#Build}\showbo.exe"; DestDir: "{app}"; DestName: "ShowBo.exe"; Flags: ignoreversion

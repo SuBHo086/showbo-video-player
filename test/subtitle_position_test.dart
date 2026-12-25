@@ -9,8 +9,10 @@ import 'package:showbo/store/app_store.dart';
 import 'package:showbo/ui/player_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 
+import 'fake_engine_bits.dart';
+
 /// A player whose frame steps take a while, like decoding a frame backwards in a real file.
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   @override
   final ValueNotifier<Duration> position = ValueNotifier(const Duration(minutes: 1));
   @override
@@ -239,7 +241,7 @@ void main() {
   testWidgets('a single tap shows or hides the controls after a short wait for a second tap', (tester) async {
     await _open(tester);
     expect(_opacity(tester), 1);
-    await _tap(tester, const Offset(800, 300));
+    await _tap(tester, const Offset(500, 300));
     await tester.pump(const Duration(milliseconds: 100));
     expect(_opacity(tester), 1, reason: 'waits a moment in case a second tap follows');
     await tester.pump(const Duration(milliseconds: 150));
@@ -247,7 +249,7 @@ void main() {
     expect(_opacity(tester), 0, reason: 'hidden once no second tap came');
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
-    await _tap(tester, const Offset(800, 300));
+    await _tap(tester, const Offset(500, 300));
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pump(const Duration(milliseconds: 250));
     expect(_opacity(tester), 1, reason: 'shown once no second tap came');
@@ -272,7 +274,7 @@ void main() {
     testWidgets('a double tap (fast-forward) leaves the controls as they were, starting ${startShown ? 'shown' : 'hidden'}', (tester) async {
       await _open(tester);
       if (!startShown) {
-        await _tap(tester, const Offset(800, 300));
+        await _tap(tester, const Offset(500, 300));
         await tester.pump(const Duration(seconds: 1));
         _clock += const Duration(seconds: 1);
       }
@@ -292,10 +294,10 @@ void main() {
   testWidgets('with double-tap gestures off, every tap toggles the controls', (tester) async {
     final (_, store) = await _open(tester, store: AppStore.memory()..set(S.gestures, false));
     expect(store.get(S.gestures), isFalse);
-    await _tap(tester, const Offset(800, 300));
+    await _tap(tester, const Offset(500, 300));
     await tester.pump(const Duration(milliseconds: 50));
     _clock += const Duration(milliseconds: 50);
-    await _tap(tester, const Offset(800, 300));
+    await _tap(tester, const Offset(500, 300));
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
@@ -310,7 +312,7 @@ void main() {
       _clock += const Duration(seconds: 1);
       final up = _raise(tester, engine);
       expect(up, greaterThan(20), reason: 'clear of the panel while it is shown');
-      await _tap(tester, Offset(size.width / 2, size.height / 2 - 60));
+      await _tap(tester, Offset(size.width / 4, size.height / 2 - 60)); // beside the play button in the middle
       await tester.pump(const Duration(milliseconds: 220)); // the wait for a second tap
       await tester.pump(); // the glide starts on this frame
       await tester.pump(const Duration(milliseconds: 100));
@@ -334,7 +336,7 @@ void main() {
 
   testWidgets('holding the subtitles and sliding moves them up and down, and it is kept', (tester) async {
     final (engine, store) = await _open(tester);
-    await _tap(tester, const Offset(800, 300)); // controls away
+    await _tap(tester, const Offset(500, 300)); // controls away
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
     final start = store.get(S.subtitleLift);
@@ -383,7 +385,7 @@ void main() {
 
   testWidgets('a swipe away from the subtitles still changes the volume, not the subtitles', (tester) async {
     final (_, store) = await _open(tester);
-    await _tap(tester, const Offset(800, 300));
+    await _tap(tester, const Offset(500, 300));
     await tester.pump(const Duration(seconds: 1));
     _clock += const Duration(seconds: 1);
     final start = store.get(S.subtitleLift);

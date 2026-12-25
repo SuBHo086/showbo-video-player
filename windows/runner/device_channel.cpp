@@ -16,8 +16,13 @@
 #include <wbemidl.h>
 #include <wrl/client.h>
 #include <systemmediatransportcontrolsinterop.h>
+#include <userconsentverifierinterop.h>
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.Security.Credentials.UI.h>
+#include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.Streams.h>
 // clang-format on
@@ -224,7 +229,7 @@ Props ReadProps(const std::wstring& path) {
 
 std::vector<uint8_t> Encode(IWICImagingFactory* wic, IWICBitmapSource* src, REFGUID container);
 
-// Thumbnails and covers as PNG, from Windows' own thumbnail cache. Only real pictures: no generic file icons.
+// Thumbnails and covers as JPEG (a tenth of the memory of PNG; the app keeps up to 300), from Windows' own thumbnail cache. Only real pictures: no generic file icons.
 std::vector<uint8_t> Picture(const std::wstring& path, int w, int h) {
   ComPtr<IShellItemImageFactory> f;
   if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&f)))) return {};
@@ -235,7 +240,7 @@ std::vector<uint8_t> Picture(const std::wstring& path, int w, int h) {
   ComPtr<IWICBitmap> src;
   if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
       SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapIgnoreAlpha, &src))) {
-    out = Encode(wic.Get(), src.Get(), GUID_ContainerFormatPng);
+    out = Encode(wic.Get(), src.Get(), GUID_ContainerFormatJpeg);
   }
   DeleteObject(bmp);
   return out;
@@ -359,6 +364,12 @@ constexpr LONGLONG kMaxDurationLong = 4LL * 3600 * 10000000;  // films, for subt
 
 void Fft(std::vector<double>& re, std::vector<double>& im) {
   const size_t n = re.size();
+  // Every length uses the same few angles: worked out once, not for each of the millions of steps in a song.
+  static const auto turn = [] {
+    std::vector<std::pair<double, double>> t(kN / 2);
+    for (int k = 0; k < kN / 2; k++) t[k] = {cos(-2 * kPi * k / kN), sin(-2 * kPi * k / kN)};
+    return t;
+  }();
   for (size_t i = 1, j = 0; i < n; i++) {
     size_t bit = n >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
@@ -369,10 +380,9 @@ void Fft(std::vector<double>& re, std::vector<double>& im) {
     }
   }
   for (size_t len = 2; len <= n; len <<= 1) {
-    const double ang = -2 * kPi / static_cast<double>(len);
     for (size_t i = 0; i < n; i += len) {
       for (size_t k = 0; k < len / 2; k++) {
-        const double wr = cos(ang * static_cast<double>(k)), wi = sin(ang * static_cast<double>(k));
+        const auto [wr, wi] = turn[k * (n / len)];
         const double ur = re[i + k], ui = im[i + k];
         const double vr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
         const double vi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
@@ -652,23 +662,32 @@ class Device : public std::enable_shared_from_this<Device> {
     std::set<std::wstring> seen;
     for (const auto& root : roots) {
       if (root.empty()) continue;
-      std::error_code ec;
-      fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-      for (; !ec && it != end && !g_quit; it.increment(ec)) {
-        const auto attrs = GetFileAttributesW(it->path().c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) {
-          if (it->is_directory(ec)) it.disable_recursion_pending();
-          continue;
+      std::vector<fs::path> todo{root};
+      while (!todo.empty() && !g_quit) {
+        const auto folder = std::move(todo.back());
+        todo.pop_back();
+        std::error_code ec;  // a folder that can't be read is left out; the rest of the drive is still searched
+        fs::directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+        for (; !ec && it != end && !g_quit; it.increment(ec)) {
+          std::error_code e;
+          // Asks the disk again only for folders and media files: a drive holds far more other files than those.
+          auto hidden = [&] {
+            const auto attrs = GetFileAttributesW(it->path().c_str());
+            return attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM));
+          };
+          if (it->is_directory(e)) {
+            // Links to other folders are not followed: they could lead in a circle.
+            if (it->symlink_status(e).type() == fs::file_type::directory && !kSkip.count(Lower(it->path().filename().wstring())) && !hidden()) {
+              todo.push_back(it->path());
+            }
+            continue;
+          }
+          const auto ext = Lower(it->path().extension().wstring());
+          auto* into = kVideoExt.count(ext) ? &videos : kAudioExt.count(ext) ? &songs : nullptr;
+          if (!into || !it->is_regular_file(e) || hidden()) continue;
+          if (ext == L".ts" && it->file_size(e) < 1024 * 1024) continue;  // .ts is also TypeScript code; a video is never that small
+          if (seen.insert(Lower(it->path().wstring())).second) into->push_back(*it);
         }
-        if (it->is_directory(ec)) {
-          if (kSkip.count(Lower(it->path().filename().wstring()))) it.disable_recursion_pending();
-          continue;
-        }
-        if (!it->is_regular_file(ec)) continue;
-        const auto ext = Lower(it->path().extension().wstring());
-        if (ext == L".ts" && it->file_size(ec) < 1024 * 1024) continue;  // .ts is also TypeScript code; a video is never that small
-        auto* into = kVideoExt.count(ext) ? &videos : kAudioExt.count(ext) ? &songs : nullptr;
-        if (into && seen.insert(Lower(it->path().wstring())).second) into->push_back(*it);
       }
     }
   }
@@ -923,6 +942,26 @@ class Device : public std::enable_shared_from_this<Device> {
     } else if (m == "setFullscreen") {
       SetFullscreen(BoolArg(call, "value"));
       r->Success();
+    } else if (m == "setMini") {
+      SetMini(BoolArg(call, "value"), DoubleArg(call, "shape"));
+      r->Success();
+    } else if (m == "share") {
+      std::vector<std::wstring> paths;
+      if (const auto* list = std::get_if<EncodableList>(Arg(call, "uris"))) {
+        for (const auto& u : *list) {
+          if (const auto* s = std::get_if<std::string>(&u)) paths.push_back(PathFromUri(*s));
+        }
+      }
+      Share(std::move(paths), r);
+    } else if (m == "showInFolder") {
+      PIDLIST_ABSOLUTE item = nullptr;
+      if (SUCCEEDED(SHParseDisplayName(PathFromUri(StringArg(call, "uri")).c_str(), nullptr, &item, 0, nullptr))) {
+        SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+        CoTaskMemFree(item);
+      }
+      r->Success();
+    } else if (m == "confirmOwner") {
+      ConfirmOwner(Wide(StringArg(call, "why")), r);
     } else if (m == "picturesDir") {
       const auto dir = KnownFolder(FOLDERID_Pictures) + L"\\ShowBo";
       std::error_code ec;
@@ -953,6 +992,89 @@ class Device : public std::enable_shared_from_this<Device> {
     }
     BOOL aborted = FALSE;
     return SUCCEEDED(op->PerformOperations()) && SUCCEEDED(op->GetAnyOperationsAborted(&aborted)) && !aborted;
+  }
+
+  // A small window that stays above the others, in the corner it is on; off puts the window back where it was.
+  void SetMini(bool on, double shape) {
+    if (on == mini_) return;
+    if (on) {
+      MONITORINFO mi{sizeof(mi)};
+      if (!GetWindowPlacement(window_, &mini_placement_) || !GetMonitorInfo(MonitorFromWindow(window_, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+      if (IsZoomed(window_)) ShowWindow(window_, SW_RESTORE);
+      const UINT dpi = GetDpiForWindow(window_);
+      const double ratio = std::clamp(shape, 0.4, 2.5);
+      const int width = MulDiv(ratio >= 1 ? 480 : 270, dpi, 96);
+      RECT frame{0, 0, width, static_cast<LONG>(width / ratio)};
+      AdjustWindowRectExForDpi(&frame, GetWindowLong(window_, GWL_STYLE), FALSE, GetWindowLong(window_, GWL_EXSTYLE), dpi);
+      const int w = frame.right - frame.left, h = frame.bottom - frame.top, gap = MulDiv(16, dpi, 96);
+      SetWindowPos(window_, HWND_TOPMOST, mi.rcWork.right - w - gap, mi.rcWork.bottom - h - gap, w, h, SWP_NOOWNERZORDER);
+    } else {
+      SetWindowPos(window_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+      SetWindowPlacement(window_, &mini_placement_);
+    }
+    mini_ = on;
+  }
+
+  // Windows' own share window.
+  void Share(std::vector<std::wstring> paths, Result r) {
+    io_->Run([self = shared_from_this(), paths = std::move(paths), r] {
+      std::vector<winrt::Windows::Storage::IStorageItem> files;
+      try {
+        for (const auto& p : paths) files.push_back(winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(p).get());
+      } catch (const winrt::hresult_error&) {
+        files.clear();  // moved or deleted meanwhile
+      }
+      self->Post([self, files, r] { r->Success(EncodableValue(self->ShowShare(files))); });
+    });
+  }
+
+  bool ShowShare(const std::vector<winrt::Windows::Storage::IStorageItem>& files) {
+    namespace dt = winrt::Windows::ApplicationModel::DataTransfer;
+    if (files.empty()) return false;
+    try {
+      auto interop = winrt::get_activation_factory<dt::DataTransferManager, IDataTransferManagerInterop>();
+      dt::DataTransferManager manager{nullptr};
+      winrt::check_hresult(interop->GetForWindow(window_, winrt::guid_of<dt::DataTransferManager>(), winrt::put_abi(manager)));
+      manager.DataRequested(share_token_);  // the files of the last time no longer apply
+      share_token_ = manager.DataRequested([files](const auto&, const dt::DataRequestedEventArgs& args) {
+        auto data = args.Request().Data();
+        data.Properties().Title(files.front().Name());
+        auto copy = files;
+        data.SetStorageItems(winrt::single_threaded_vector(std::move(copy)));
+      });
+      return SUCCEEDED(interop->ShowShareUIForWindow(window_));
+    } catch (const winrt::hresult_error&) {
+      return false;
+    }
+  }
+
+  // Windows Hello (PIN, fingerprint, face): "ok", "no", or "none" when it isn't set up.
+  void ConfirmOwner(const std::wstring& why, Result r) {
+    namespace ui = winrt::Windows::Security::Credentials::UI;
+    slow_->Run([self = shared_from_this(), why, r] {
+      bool ready = false;
+      try {
+        ready = ui::UserConsentVerifier::CheckAvailabilityAsync().get() == ui::UserConsentVerifierAvailability::Available;
+      } catch (const winrt::hresult_error&) {
+      }
+      if (!ready) return self->Answer(r, EncodableValue("none"));
+      self->Post([self, why, r] {
+        using Asked = winrt::Windows::Foundation::IAsyncOperation<ui::UserConsentVerificationResult>;
+        try {
+          auto interop = winrt::get_activation_factory<ui::UserConsentVerifier, IUserConsentVerifierInterop>();
+          const winrt::hstring text(why);
+          Asked ask{nullptr};
+          winrt::check_hresult(interop->RequestVerificationForWindowAsync(self->window_, static_cast<HSTRING>(winrt::get_abi(text)),
+                                                                          winrt::guid_of<Asked>(), winrt::put_abi(ask)));
+          ask.Completed([self, r](const Asked& op, winrt::Windows::Foundation::AsyncStatus status) {
+            const bool yes = status == winrt::Windows::Foundation::AsyncStatus::Completed && op.GetResults() == ui::UserConsentVerificationResult::Verified;
+            self->Answer(r, EncodableValue(yes ? "ok" : "no"));
+          });
+        } catch (const winrt::hresult_error&) {
+          r->Success(EncodableValue("no"));  // not verified: the videos stay locked
+        }
+      });
+    });
   }
 
   // Raymond Chen's borderless fullscreen: the window keeps its place to come back to.
@@ -1072,6 +1194,9 @@ class Device : public std::enable_shared_from_this<Device> {
   std::atomic<int> original_brightness_{-1};
   std::atomic<bool> brightness_busy_{false};
   WINDOWPLACEMENT placement_{sizeof(WINDOWPLACEMENT)};
+  WINDOWPLACEMENT mini_placement_{sizeof(WINDOWPLACEMENT)};
+  bool mini_ = false;
+  winrt::event_token share_token_{};
 };
 
 std::shared_ptr<Device> g_device;
@@ -1081,10 +1206,20 @@ std::shared_ptr<Device> g_device;
 void RegisterDeviceChannel(flutter::BinaryMessenger* messenger, HWND window) {
   g_device = std::make_shared<Device>(messenger, window);
   g_device->Start();
+  DragAcceptFiles(window, TRUE);  // files dropped on the window open like "Open with"
 }
 
-bool HandleDeviceMessage(UINT message, LPARAM lparam) {
+bool HandleDeviceMessage(UINT message, WPARAM wparam, LPARAM lparam) {
   if (!g_device) return false;
+  if (message == WM_DROPFILES) {
+    // shortcut: only the first file is taken; send the whole list when dropping a queue is wanted
+    const auto drop = reinterpret_cast<HDROP>(wparam);
+    std::wstring path(DragQueryFileW(drop, 0, nullptr, 0), L'\0');
+    DragQueryFileW(drop, 0, path.data(), static_cast<UINT>(path.size() + 1));
+    DragFinish(drop);
+    if (!path.empty()) g_device->Opened(path);
+    return true;
+  }
   if (message == kRunPending) {
     g_device->RunPending();
     return true;

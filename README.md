@@ -61,11 +61,16 @@ Release notes and earlier versions are on the [Releases page](https://github.com
 - Custom playback speed, zoom, screen fit, rotation and control lock
 - Brightness, contrast, saturation, gamma and hue adjustment
 - Frame-by-frame stepping and screenshots
+- Repeat a video or a folder, loop part of a video (A–B), chapters, and your own bookmarks
+- Small window over other apps, and background playback on Android
+- Sleep timer, and even loudness for quiet talking and loud scenes
+- Subtitle files next to a video load by themselves (Android 10 and later asks for the folder once), and styled ASS subtitles can keep their own look
 - Volume up to 200% for quiet videos, which you can turn off
 
 ### Music
 
-- Browse by song, album or artist
+- Browse by song, album or artist, and make your own playlists
+- "Play next", a queue you can reorder, and a sleep timer
 - 10-band equalizer
 - Lyrics from the file itself or from a `.lrc` file you choose
 - Background playback with media controls
@@ -75,13 +80,18 @@ Release notes and earlier versions are on the [Releases page](https://github.com
 
 - Finds the videos and songs on your device and sorts them by folder
 - Search across the library, with thumbnails and watched marks
+- Sort by name, date, size, length or last played, and filter by quality, length, size, date and what you have watched
+- Hide folders, or lock videos behind the device's own lock
+- Share videos and see file details
 - Your own groups, plus automatic groups for series and film sets
 - Delete from inside the app, always after a confirmation. Files go to the Recycle Bin on Windows and to the trash on Android 11 and later; on older Android versions deletion is permanent.
 
 ### Appearance
 
 - Dark, light and system modes, with accent colours and gradient backgrounds
-- Several play-control layouts, panel styles and progress bar styles
+- English, Bengali and Hindi
+- Several play-control layouts, including a side rail, a free layout you arrange by dragging, and a Studio workspace for large screens; save the ones you like
+- Several panel styles and progress bar styles
 - A large-screen layout with a sidebar you can arrange, thumbnail grids and a sortable song table
 
 ## Controls
@@ -101,6 +111,12 @@ Release notes and earlier versions are on the [Releases page](https://github.com
 | <kbd>,</kbd> / <kbd>.</kbd> | Previous or next frame |
 | <kbd>+</kbd> / <kbd>-</kbd> or <kbd>Ctrl</kbd> + mouse wheel | Zoom in or out |
 | <kbd>0</kbd> | Reset zoom |
+| <kbd>P</kbd> | Small window |
+| <kbd>L</kbd> | Loop from here, to here, then off |
+| <kbd>B</kbd> | Add a bookmark |
+| <kbd>Ctrl</kbd> + <kbd>K</kbd> | Search every action |
+
+Drop a video, song or subtitle file on the window to open it. Every key can be changed in **Settings → Keyboard shortcuts**.
 
 ### Touch
 

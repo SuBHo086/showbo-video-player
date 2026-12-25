@@ -5,6 +5,7 @@ import 'package:showbo/library/library.dart';
 import 'package:showbo/library/search.dart';
 import 'package:showbo/platform/device.dart';
 import 'package:showbo/store/app_store.dart';
+import 'package:showbo/ui/library_screen.dart' show VideoList;
 import 'package:showbo/ui/search_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 
@@ -72,8 +73,69 @@ void main() {
     expect(r.videos.map((v) => v.id), [1]);
     expect(r.songs, isEmpty);
     expect(r.groups, isEmpty);
-    store.setWatched(videos[0].uri, true);
+    store.setWatched([videos[0].uri], true);
     expect(run('', {SearchFilter.unwatched}).videos.map((v) => v.id), [3, 2, 4]);
+  });
+
+  test('sorting', () {
+    List<String> by(SortBy s, List<VideoItem> l) => [for (final v in sortVideos(l, s, store)) v.name];
+    final eps = [_v(1, 'Episode 10', mins: 5), _v(2, 'episode 2', mins: 9), _v(3, 'Episode 1', mins: 7, gb: 2)];
+    expect(by(SortBy.name, eps), ['Episode 1', 'episode 2', 'Episode 10'], reason: 'numbers by value');
+    expect(by(SortBy.nameDown, eps).first, 'Episode 10');
+    expect(by(SortBy.newest, eps).first, 'Episode 10', reason: "the device's order");
+    expect(by(SortBy.oldest, eps).first, 'Episode 1');
+    expect(by(SortBy.longest, eps).first, 'episode 2');
+    expect(by(SortBy.shortest, eps).first, 'Episode 10');
+    expect(by(SortBy.largest, eps).first, 'Episode 1');
+    store.savePosition(eps[1].uri, const Duration(minutes: 3), const Duration(minutes: 9));
+    expect(by(SortBy.played, eps), ['episode 2', 'Episode 1', 'Episode 10']);
+    expect(eps.where((v) => SearchFilter.started.accepts(v, store)).map((v) => v.id), [2]);
+    expect(searchLibrary(query: 'spider', filters: const {}, kind: SearchKind.music, videos: videos, songs: songs, store: store).videos, isEmpty);
+    expect(searchLibrary(query: '', filters: const {}, kind: SearchKind.places, videos: videos, songs: songs, store: store).folders.length, 3);
+  });
+
+  test('one filter from each group, and dates', () {
+    var on = SearchFilter.uhd.toggledIn({});
+    on = SearchFilter.long.toggledIn(SearchFilter.hd.toggledIn(on));
+    expect(on, {SearchFilter.hd, SearchFilter.long});
+    expect(SearchFilter.hd.toggledIn(on), {SearchFilter.long});
+    VideoItem at(int days) =>
+        VideoItem.fromMap({'id': days, 'uri': 'u$days', 'modified': DateTime.now().subtract(Duration(days: days)).millisecondsSinceEpoch ~/ 1000});
+    expect([1, 20, 200, 500].where((d) => SearchFilter.month.accepts(at(d), store)), [1, 20]);
+    expect(SearchFilter.week.accepts(videos.first, store), isFalse, reason: 'no date known');
+  });
+
+  testWidgets('a folder keeps the chosen order and can be filtered', (tester) async {
+    tester.view.physicalSize = const Size(400, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('showbo/device'), (call) async => null);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: Tokens.theme(Brightness.dark, store),
+        home: Scaffold(
+          body: VideoList(items: videos, store: store, library: Library(store), onPlay: (_, _, _) {}, empty: 'none', sortable: true),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Newest first'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sort by'));
+    await tester.pumpAndSettle();
+    expect(find.text('Best match'), findsNothing, reason: 'only means something in a search');
+    await tester.tap(find.text('Name, A to Z'));
+    await tester.pumpAndSettle();
+    expect(store.get(S.videoSort), SortBy.name);
+    await tester.tap(find.text('Length'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Under 10 min').last);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Holiday clip.mp4'), findsOneWidget);
+    expect(find.text('Iron_Man-2008.mp4'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 5));
   });
 
   testWidgets('the search screen finds as you type and opens what you tap', (tester) async {
@@ -82,7 +144,7 @@ void main() {
     addTearDown(tester.view.reset);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('showbo/device'), (call) async => null);
     final lib = Library(store)
-      ..videos = videos
+      ..everything = videos
       ..songs = songs;
     List<VideoItem>? played;
     int? at;
@@ -111,10 +173,24 @@ void main() {
     await tester.tap(find.text('Spider documentary.mp4'));
     expect(played!.map((v) => v.name), ['Spider documentary.mp4', 'Spider.Man.2002.mkv']);
     expect(at, 0);
-    await tester.tap(find.text('4K'));
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Best match'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sort by'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Longest first').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Quality'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('4K').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(find.text('Longest first'), findsOneWidget, reason: 'the button names the order');
     expect(find.text('Music · 1'), findsNothing, reason: 'filters are for videos');
     expect(find.text('Videos · 1'), findsOneWidget);
+    await tester.tap(find.byTooltip('Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('Videos · 2'), findsOneWidget, reason: 'the filter came off');
     await tester.enterText(find.byType(TextField), 'zzzz');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('Nothing matches'), findsOneWidget);

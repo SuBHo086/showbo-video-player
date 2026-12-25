@@ -11,8 +11,10 @@ import 'package:showbo/store/app_store.dart';
 import 'package:showbo/ui/player_screen.dart';
 import 'package:showbo/ui/tokens.dart';
 
+import 'fake_engine_bits.dart';
+
 /// A player whose frame steps take a while, like decoding a frame backwards in a real file.
-class _Engine extends ChangeNotifier implements PlaybackEngine {
+class _Engine extends ChangeNotifier with EngineBits implements PlaybackEngine {
   @override
   final ValueNotifier<Duration> position = ValueNotifier(const Duration(minutes: 1));
   @override
@@ -168,7 +170,7 @@ void main() {
         ..set(S.subtitleLift, 40)
         ..set(S.devDecoding, DecodeMode.software)
         ..saveEqPreset('Mine', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-        ..setWatched('file:///seen.mp4', true);
+        ..setWatched(['file:///seen.mp4'], true);
       final text = a.exportSettings();
       expect(text, isNot(contains('seen.mp4')), reason: 'no history or paths');
       final b = AppStore.memory();

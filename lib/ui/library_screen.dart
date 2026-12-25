@@ -1,24 +1,30 @@
 import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:android_file_picker/android_file_picker.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import '../engine/playback_engine.dart';
 import '../library/auto_groups.dart';
 import '../library/library.dart';
+import '../library/search.dart';
 import '../music/music_controller.dart';
 import '../platform/device.dart';
 import '../store/app_store.dart';
+import 'file_details.dart';
 import 'format.dart';
+import 'locked_videos.dart';
 import 'music_screen.dart';
 import 'settings_screen.dart' show SettingsList, DesktopLayoutOptions;
 import 'player_screen.dart';
 import 'settings_screen.dart';
 import 'search_screen.dart';
+import 'sort_filter.dart';
 import 'tokens.dart';
 import 'widgets.dart';
+import 'lang.dart';
 
 /// Home, as in the approved mobile reference: Folders · All Videos · Groups · Settings in a floating pill bar.
 class LibraryScreen extends StatefulWidget {
@@ -39,13 +45,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _tab = tab;
   }
 
-  Widget get _settingsBack => IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded), onPressed: () => _go(_beforeSettings));
+  Widget get _settingsBack => IconButton(tooltip: tr('Back'), icon: const Icon(Icons.arrow_back_rounded), onPressed: () => _go(_beforeSettings));
   String _query = '';
   (String, List<VideoItem> Function(), VideoGroup?)? _open; // large screens: a folder or group shown beside the sidebar
   final _search = TextEditingController();
   late final _life = AppLifecycleListener(
     onResume: () {
       if (lib.access == true) lib.scan(); // pick up videos recorded or downloaded meanwhile
+    },
+    onHide: () => store.flush(), // a phone may end the app from here on without a word
+    onExitRequested: () async {
+      await store.flush();
+      return AppExitResponse.exit;
     },
   );
 
@@ -56,12 +67,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     _life;
+    lib.onPlay = play;
     lib.init();
     store.saveFailed.addListener(_onSaveFailed);
+    widget.music.addListener(_onMusic);
     Device.onOpened(_playOpened);
     Device.takeOpened().then((f) {
       if (f != null) WidgetsBinding.instance.addPostFrameCallback((_) => _playOpened(f));
     });
+  }
+
+  /// Whether Back closes the app or hides it depends on music playing.
+  late bool _music = widget.music.active;
+  void _onMusic() {
+    if (_music != widget.music.active) setState(() => _music = widget.music.active);
   }
 
   void _onSaveFailed() {
@@ -73,6 +92,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
   /// A file opened from a file manager or Explorer: play it straight away, on top of whatever was showing.
   void _playOpened(OpenedFile f) {
     if (!mounted) return;
+    if (f.subtitle) {
+      final player = Device.onSubtitle;
+      if (player != null) return player(f);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Open the video first, then drop its subtitles on it')));
+      return;
+    }
     Navigator.of(context).popUntil((r) => r.isFirst);
     f.audio ? _playSong(f.uri, f.name) : _playVideo(f.uri, f.name);
   }
@@ -100,6 +125,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void dispose() {
     _life.dispose();
     store.saveFailed.removeListener(_onSaveFailed);
+    widget.music.removeListener(_onMusic);
     _search.dispose();
     super.dispose();
   }
@@ -170,9 +196,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (ok != true) return;
     for (final name in picked) {
       final g = existing[norm(name)] ?? store.createGroup(name);
-      for (final v in found[name]!) {
-        if (!g.uris.contains(v.uri)) store.toggleInGroup(g, v.uri);
-      }
+      store.addToGroup(g, found[name]!.map((v) => v.uri));
     }
     if (mounted && picked.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Made ${picked.length} ${picked.length == 1 ? 'group' : 'groups'}.')));
@@ -183,7 +207,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     if (isWide(context)) {
       // The header and sidebar follow the library (search appears once it's read) and the layout options.
-      return ListenableBuilder(listenable: Listenable.merge([store, lib]), builder: (context, _) => _wide(context));
+      return SeenBuilder(listenable: Listenable.merge([store, lib]), builder: _wide);
     }
     if (_tab == 5) _tab = 0; // Home is a large-screen page
     final t = Theme.of(context);
@@ -210,10 +234,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ],
                 ),
           actions: [
-            if (_tab != 4) IconButton(tooltip: 'Search everything', icon: const Icon(Icons.search_rounded), onPressed: _openSearch),
-            if (_tab == 3 && lib.access == true) IconButton(tooltip: 'Auto groups', icon: const Icon(Icons.auto_awesome_rounded), onPressed: _autoGroups),
-            if (_tab < 2 || _tab == 3) IconButton(tooltip: 'Open a file', icon: const Icon(Icons.folder_open_rounded), onPressed: _openFile),
-            if (_tab == 2) IconButton(tooltip: 'Open a song file', icon: const Icon(Icons.folder_open_rounded), onPressed: _openSong),
+            if (_tab != 4) IconButton(tooltip: tr('Search everything'), icon: const Icon(Icons.search_rounded), onPressed: _openSearch),
+            if (_tab == 3 && lib.access == true) IconButton(tooltip: tr('Auto groups'), icon: const Icon(Icons.auto_awesome_rounded), onPressed: _autoGroups),
+            if (_tab < 2 || _tab == 3) IconButton(tooltip: tr('Open a file'), icon: const Icon(Icons.folder_open_rounded), onPressed: _openFile),
+            if (_tab == 2) IconButton(tooltip: tr('Open a song file'), icon: const Icon(Icons.folder_open_rounded), onPressed: _openSong),
             const SizedBox(width: Tokens.gap),
           ],
         ),
@@ -243,10 +267,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
               )
             : null,
-        body: ListenableBuilder(
-          listenable: Listenable.merge([store, lib, widget.music]),
-          builder: (context, _) {
-            if (_tab == 4) return SettingsList(store: store, engine: widget.engine, bottomPadding: Tokens.navHeight + Tokens.pad * 3);
+        body: SeenBuilder(
+          listenable: Listenable.merge([store, lib, if (_tab == 2) widget.music]),
+          builder: (context) {
+            if (_tab == 4) return SettingsList(store: store, engine: widget.engine, library: lib, bottomPadding: Tokens.navHeight + Tokens.pad * 3);
             if (_tab == 2) {
               return RefreshIndicator(
                 onRefresh: lib.scan,
@@ -284,38 +308,36 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget _all() => VideoList(items: lib.videos, store: store, library: lib, onPlay: play, empty: 'No videos found on this device.', sortable: true);
 
   Widget _folders() {
-    final byFolder = lib.byFolder;
-    final names = byFolder.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    final names = _folderNames;
     final cont = [for (final u in store.continueWatching) ?lib.byUri(u)];
     if (names.isEmpty) return ListView(children: const [Note('No videos found on this device.')]);
-    return ListView(
-      padding: _bottomSpace,
-      children: [
-        if (cont.isNotEmpty) ...[
-          const SectionHeader('Continue watching', icon: Icons.history_rounded),
-          LayoutBuilder(
-            builder: (context, c) {
-              final w = (c.maxWidth - Tokens.pad * 4).clamp(0.0, Tokens.heroMax);
-              return SizedBox(
-                height: w * 9 / 16,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5),
-                  itemCount: cont.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: Tokens.pad),
-                  itemBuilder: (_, i) => _HeroCard(item: cont[i], store: store, width: w, onTap: () => play(context, cont, i)),
-                ),
-              );
-            },
-          ),
-        ],
-        const SectionHeader('Folders', icon: Icons.folder_outlined),
-        for (final n in names)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, 0, Tokens.pad * 1.5, Tokens.pad),
-            child: _FolderCard(name: n, items: byFolder[n]!, store: store, onTap: () => _push(n, () => lib.byFolder[n] ?? const [])),
-          ),
+    final head = [
+      if (cont.isNotEmpty) ...[
+        const SectionHeader('Continue watching', icon: Icons.history_rounded),
+        LayoutBuilder(
+          builder: (context, c) {
+            final w = (c.maxWidth - Tokens.pad * 4).clamp(0.0, Tokens.heroMax);
+            return SizedBox(
+              height: w * 9 / 16,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5),
+                itemCount: cont.length,
+                separatorBuilder: (_, _) => const SizedBox(width: Tokens.pad),
+                itemBuilder: (_, i) => _HeroCard(item: cont[i], store: store, width: w, onTap: () => play(context, cont, i)),
+              ),
+            );
+          },
+        ),
       ],
+      const SectionHeader('Folders', icon: Icons.folder_outlined),
+    ];
+    return ListView.builder(
+      padding: _bottomSpace,
+      itemCount: head.length + names.length,
+      itemBuilder: (_, i) => i < head.length
+          ? head[i]
+          : Padding(padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, 0, Tokens.pad * 1.5, Tokens.pad), child: _folderCard(names[i - head.length])),
     );
   }
 
@@ -330,33 +352,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ],
       );
     }
-    return ListView(
+    return ListView.builder(
       padding: _bottomSpace,
-      children: [
-        for (final g in store.groups)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.gap, Tokens.pad * 1.5, Tokens.gap),
-            child: _FolderCard(
-              name: g.name,
-              icon: Icons.bookmarks_rounded,
-              items: [for (final u in g.uris) ?lib.byUri(u)],
-              store: store,
-              onTap: () => _push(g.name, () => [for (final u in g.uris) ?lib.byUri(u)], group: g),
-              menu: PopupMenuButton<String>(
-                tooltip: 'Group options',
-                onSelected: (a) async {
-                  if (a == 'rename') {
-                    final n = await askName(context, 'Rename group', initial: g.name);
-                    if (n != null) store.renameGroup(g, n);
-                  } else if (await confirm(context, 'Delete "${g.name}"?', 'Only the group is removed. Your videos stay on the device.', 'Delete group')) {
-                    store.deleteGroup(g);
-                  }
-                },
-                itemBuilder: (_) => const [PopupMenuItem(value: 'rename', child: Text('Rename')), PopupMenuItem(value: 'delete', child: Text('Delete group'))],
-              ),
-            ),
-          ),
-      ],
+      itemCount: store.groups.length,
+      itemBuilder: (_, i) =>
+          Padding(padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, Tokens.gap, Tokens.pad * 1.5, Tokens.gap), child: _groupCard(store.groups[i])),
     );
   }
 
@@ -408,7 +408,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       child: Row(
         children: [
           if (_open != null) ...[
-            IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded), onPressed: () => setState(() => _open = null)),
+            IconButton(tooltip: tr('Back'), icon: const Icon(Icons.arrow_back_rounded), onPressed: () => setState(() => _open = null)),
             const SizedBox(width: Tokens.gap),
           ] else if (_tab == 4 && shown.isNotEmpty) ...[
             _settingsBack,
@@ -430,15 +430,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 onChanged: (q) => setState(() => _query = q.trim().toLowerCase()),
                 decoration: InputDecoration(
                   isDense: true,
-                  hintText: _tab == 2 ? 'Search music' : 'Search videos',
+                  hintText: tr(_tab == 2 ? 'Search music' : 'Search videos'),
                   prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _query.isEmpty ? null : IconButton(tooltip: 'Clear search', icon: const Icon(Icons.close_rounded), onPressed: () => _go(_tab)),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(tooltip: tr('Clear search'), icon: const Icon(Icons.close_rounded), onPressed: () => _go(_tab)),
                   filled: true,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(Tokens.radiusSm), borderSide: BorderSide.none),
                 ),
               ),
             ),
-          if (_tab != 4) IconButton(tooltip: 'Search everything', icon: const Icon(Icons.manage_search_rounded), onPressed: _openSearch),
+          if (_tab != 4) IconButton(tooltip: tr('Search everything'), icon: const Icon(Icons.manage_search_rounded), onPressed: _openSearch),
           if (_tab == 3 && _open == null) ...[
             const SizedBox(width: Tokens.pad),
             if (lib.access == true) OutlinedButton.icon(onPressed: _autoGroups, icon: const Icon(Icons.auto_awesome_rounded), label: const Text('Auto groups')),
@@ -460,10 +462,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
 
-    final body = ListenableBuilder(
-      listenable: Listenable.merge([store, lib, widget.music]),
-      builder: (context, _) {
-        if (_tab == 4) return SettingsList(store: store, engine: widget.engine, bottomPadding: Tokens.pad * 2);
+    final body = SeenBuilder(
+      listenable: Listenable.merge([store, lib, if (_tab == 2) widget.music]),
+      builder: (context) {
+        if (_tab == 4) return SettingsList(store: store, engine: widget.engine, library: lib, bottomPadding: Tokens.pad * 2);
         if (_tab == 2) return MusicTab(library: lib, music: widget.music, query: _query);
         return switch (lib.access) {
           null => const Center(child: CircularProgressIndicator()),
@@ -544,9 +546,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
     mainAxisSpacing: Tokens.pad,
   );
 
-  List<String> get _folderNames => lib.byFolder.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  List<String> get _folderNames => lib.byFolder.keys.toList(); // already by name
 
-  Widget _folderCard(String n) => _FolderCard(name: n, items: lib.byFolder[n]!, store: store, onTap: () => _push(n, () => lib.byFolder[n] ?? const []));
+  Widget _folderCard(String n) =>
+      _FolderCard(name: n, items: lib.byFolder[n]!, store: store, onTap: () => _push(n, () => lib.byFolder[n] ?? const []), menu: _folderMenu(n));
+
+  Widget _folderMenu(String n) => PopupMenuButton<String>(
+    tooltip: tr('Folder options'),
+    onSelected: (_) {
+      store.setFolderHidden(n, true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Hidden. Settings → Hidden folders brings it back.'),
+          action: SnackBarAction(label: 'Undo', onPressed: () => store.setFolderHidden(n, false)),
+        ),
+      );
+    },
+    itemBuilder: (_) => const [PopupMenuItem(value: 'hide', child: Text('Hide this folder'))],
+  );
 
   Widget _groupCard(VideoGroup g) => _FolderCard(
     name: g.name,
@@ -558,7 +575,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   );
 
   Widget _groupMenu(VideoGroup g) => PopupMenuButton<String>(
-    tooltip: 'Group options',
+    tooltip: tr('Group options'),
     onSelected: (a) async {
       if (a == 'rename') {
         final n = await askName(context, 'Rename group', initial: g.name);
@@ -594,7 +611,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget _home() {
     final cont = [for (final u in store.continueWatching) ?lib.byUri(u)];
     final names = _folderNames;
-    final newest = Library.sorted(lib.videos, SortBy.newest).take(10).toList();
+    final newest = lib.videos.take(10).toList();
     SliverToBoxAdapter head(String text, IconData icon) => SliverToBoxAdapter(child: SectionHeader(text, icon: icon));
     SliverPadding cards(int n, Widget Function(int) build) => SliverPadding(
       padding: _gridPad,
@@ -648,9 +665,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   void _pushPage(String title, List<VideoItem> Function() items, {VideoGroup? group}) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => ListenableBuilder(
+      builder: (_) => SeenBuilder(
         listenable: Listenable.merge([store, lib]),
-        builder: (context, _) {
+        builder: (context) {
           final list = items();
           return PageScaffold(
             appBar: AppBar(title: Text(title)),
@@ -758,8 +775,8 @@ class _SideItem extends StatelessWidget {
       child: Semantics(
         selected: on,
         button: true,
-        label: label,
-        child: compact ? Tooltip(message: label, child: tile) : tile,
+        label: tr(label),
+        child: compact ? Tooltip(message: tr(label), child: tile) : tile,
       ),
     );
   }
@@ -793,7 +810,7 @@ class _PillNav extends StatelessWidget {
                   child: Semantics(
                     selected: i == index,
                     button: true,
-                    label: label,
+                    label: tr(label),
                     child: GestureDetector(
                       onTap: () => onTap(i),
                       behavior: HitTestBehavior.opaque,
@@ -847,7 +864,7 @@ class _AccessPrompt extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Image.asset('assets/logo.png', width: Tokens.logo, height: Tokens.logo, semanticLabel: 'ShowBo logo'),
+              Image.asset('assets/logo.png', width: Tokens.logo, height: Tokens.logo, semanticLabel: tr('ShowBo logo')),
               const SizedBox(height: Tokens.pad * 2),
               Text('Find all your videos', style: t.textTheme.headlineSmall, textAlign: TextAlign.center),
               const SizedBox(height: Tokens.gap),
@@ -938,7 +955,7 @@ class _HeroCard extends StatelessWidget {
     final left = item.duration - (store.positionOf(item.uri) ?? Duration.zero);
     return Semantics(
       button: true,
-      label: 'Continue ${item.name}',
+      label: tr('Continue ${item.name}'),
       child: GestureDetector(
         onTap: onTap,
         child: DecoratedBox(
@@ -1109,7 +1126,7 @@ class VideoList extends StatefulWidget {
 }
 
 class _VideoListState extends State<VideoList> {
-  SortBy _sort = SortBy.newest;
+  Set<SearchFilter> _filters = const {};
   final Set<String> _sel = {};
 
   AppStore get store => widget.store;
@@ -1142,11 +1159,26 @@ class _VideoListState extends State<VideoList> {
     },
   );
 
+  List<VideoItem> _list = const [];
+  Object? _listFor;
+
+  /// The videos in the chosen order, kept until something they depend on changes: sorting thousands of names on every redraw makes scrolling stutter.
+  List<VideoItem> get _shown {
+    final by = widget.sortable ? store.get(S.videoSort) : SortBy.newest;
+    final now = (widget.items, by, _filters);
+    final follows = by == SortBy.played || _filters.isNotEmpty; // these also change with what was watched
+    if (follows || _listFor != now) {
+      _listFor = now;
+      _list = sortVideos(_filters.isEmpty ? widget.items : widget.items.where((v) => _filters.every((f) => f.accepts(v, store))).toList(), by, store);
+    }
+    return _list;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final list = Library.sorted(widget.items, _sort);
-    _sel.removeWhere((u) => !list.any((v) => v.uri == u));
-    final chosen = list.where((v) => _sel.contains(v.uri)).toList();
+    final list = _shown;
+    if (_sel.isNotEmpty) _sel.retainAll({for (final v in list) v.uri});
+    final chosen = _sel.isEmpty ? const <VideoItem>[] : list.where((v) => _sel.contains(v.uri)).toList();
     final t = Theme.of(context);
     return Column(
       children: [
@@ -1155,25 +1187,32 @@ class _VideoListState extends State<VideoList> {
             color: t.colorScheme.primary.withValues(alpha: 0.12),
             child: Row(
               children: [
-                IconButton(tooltip: 'Clear selection', icon: const Icon(Icons.close_rounded), onPressed: () => setState(_sel.clear)),
+                IconButton(tooltip: tr('Clear selection'), icon: const Icon(Icons.close_rounded), onPressed: () => setState(_sel.clear)),
                 Expanded(child: Text('${_sel.length} selected', style: t.textTheme.titleSmall)),
                 IconButton(
-                  tooltip: 'Select all',
+                  tooltip: tr('Select all'),
                   icon: const Icon(Icons.select_all_rounded),
                   onPressed: () => setState(() => _sel.addAll(list.map((v) => v.uri))),
                 ),
                 IconButton(
-                  tooltip: 'Mark as watched',
+                  tooltip: tr('Mark as watched'),
                   icon: const Icon(Icons.check_circle_outline_rounded),
                   onPressed: () {
-                    for (final v in chosen) {
-                      store.setWatched(v.uri, true);
-                    }
+                    store.setWatched(chosen.map((v) => v.uri), true);
                     setState(_sel.clear);
                   },
                 ),
+                IconButton(tooltip: tr('Share'), icon: const Icon(Icons.share_outlined), onPressed: () => Device.share([for (final v in chosen) v.uri])),
                 IconButton(
-                  tooltip: 'Delete',
+                  tooltip: tr('Lock'),
+                  icon: const Icon(Icons.lock_outline_rounded),
+                  onPressed: () async {
+                    await LockedVideos.lock(context, widget.library, chosen);
+                    if (mounted) setState(_sel.clear);
+                  },
+                ),
+                IconButton(
+                  tooltip: tr('Delete'),
                   icon: Icon(Icons.delete_outline_rounded, color: t.colorScheme.error),
                   onPressed: () async {
                     if (await deleteVideos(context, widget.library, chosen)) setState(_sel.clear);
@@ -1182,40 +1221,17 @@ class _VideoListState extends State<VideoList> {
               ],
             ),
           )
-        else if (widget.sortable && list.length > 1)
-          Align(
-            alignment: Alignment.centerRight,
-            child: PopupMenuButton<SortBy>(
-              tooltip: 'Sort',
-              initialValue: _sort,
-              onSelected: (s) => setState(() => _sort = s),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: SortBy.newest, child: Text('Newest first')),
-                PopupMenuItem(value: SortBy.name, child: Text('Name')),
-                PopupMenuItem(value: SortBy.size, child: Text('Largest first')),
-                PopupMenuItem(value: SortBy.length, child: Text('Longest first')),
-              ],
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Tokens.pad * 1.5, vertical: Tokens.gap),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.sort_rounded, size: 18, color: t.colorScheme.onSurfaceVariant),
-                    const SizedBox(width: Tokens.gap),
-                    Text(switch (_sort) {
-                      SortBy.newest => 'Newest',
-                      SortBy.name => 'Name',
-                      SortBy.size => 'Size',
-                      SortBy.length => 'Length',
-                    }, style: TextStyle(color: t.colorScheme.onSurfaceVariant)),
-                  ],
-                ),
-              ),
-            ),
+        else if (widget.sortable && widget.items.length > 1)
+          SortFilterBar(
+            value: (sort: store.get(S.videoSort), filters: _filters, kind: SearchKind.all),
+            onChanged: (v) {
+              store.set(S.videoSort, v.sort);
+              setState(() => _filters = v.filters);
+            },
           ),
         Expanded(
           child: list.isEmpty
-              ? ListView(children: [Note(widget.empty)])
+              ? ListView(children: [Note(_filters.isEmpty ? widget.empty : 'No videos match these filters.')])
               : isWide(context)
               ? _grid(list)
               : ListView.builder(
@@ -1223,7 +1239,7 @@ class _VideoListState extends State<VideoList> {
                   itemCount: list.length + (widget.note == null ? 0 : 1),
                   itemBuilder: (_, i) {
                     if (widget.note != null && i == 0) return Note(widget.note!);
-                    final v = list[i - (widget.note == null ? 0 : 1)];
+                    final n = i - (widget.note == null ? 0 : 1), v = list[n];
                     return VideoTile(
                       item: v,
                       store: store,
@@ -1231,7 +1247,7 @@ class _VideoListState extends State<VideoList> {
                       group: widget.group,
                       selected: _sel.contains(v.uri),
                       selecting: _sel.isNotEmpty,
-                      onTap: () => _sel.isNotEmpty ? _toggle(v) : widget.onPlay(context, list, list.indexOf(v)),
+                      onTap: () => _sel.isNotEmpty ? _toggle(v) : widget.onPlay(context, list, n),
                       onLongPress: () => _toggle(v),
                     );
                   },
@@ -1319,7 +1335,7 @@ class VideoTile extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.textTheme.bodyLarge),
+                    Name(item.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.textTheme.bodyLarge),
                     if (info.isNotEmpty)
                       Text(
                         info,
@@ -1341,8 +1357,8 @@ class VideoTile extends StatelessWidget {
                   ),
                 )
               else if (watched)
-                Icon(Icons.check_circle_rounded, color: cs.primary, size: 22, semanticLabel: 'Watched'),
-              if (!selecting) PopupMenuButton<String>(tooltip: 'More', onSelected: (a) => act(context, a), itemBuilder: menu),
+                Icon(Icons.check_circle_rounded, color: cs.primary, size: 22, semanticLabel: tr('Watched')),
+              if (!selecting) PopupMenuButton<String>(tooltip: tr('More'), onSelected: (a) => act(context, a), itemBuilder: menu),
             ],
           ),
         ),
@@ -1355,6 +1371,9 @@ class VideoTile extends StatelessWidget {
     PopupMenuItem(value: 'watched', child: Text(store.isWatched(item.uri) ? 'Mark as unwatched' : 'Mark as watched')),
     const PopupMenuItem(value: 'add', child: Text('Add to group…')),
     if (group != null) const PopupMenuItem(value: 'remove', child: Text('Remove from this group')),
+    const PopupMenuItem(value: 'share', child: Text('Share')),
+    const PopupMenuItem(value: 'details', child: Text('File details')),
+    const PopupMenuItem(value: 'lock', child: Text('Lock')),
     if (item.id >= 0)
       PopupMenuItem(
         value: 'delete',
@@ -1363,9 +1382,12 @@ class VideoTile extends StatelessWidget {
   ];
 
   void act(BuildContext context, String a) => switch (a) {
-    'watched' => store.setWatched(item.uri, !store.isWatched(item.uri)),
+    'watched' => store.setWatched([item.uri], !store.isWatched(item.uri)),
     'remove' => store.toggleInGroup(group!, item.uri),
     'delete' => deleteVideos(context, library, [item]),
+    'share' => Device.share([item.uri]),
+    'details' => showPanel<void>(context, (_) => FileDetails(item: item)),
+    'lock' => LockedVideos.lock(context, library, [item]),
     _ => _addToGroup(context),
   };
 
@@ -1379,7 +1401,7 @@ class VideoTile extends StatelessWidget {
           children: [
             SectionHeader('Add "${item.name}" to', icon: Icons.bookmarks_outlined),
             for (final g in store.groups)
-              CheckboxListTile(value: g.uris.contains(item.uri), title: Text(g.name), onChanged: (_) => store.toggleInGroup(g, item.uri)),
+              CheckboxListTile(value: g.uris.contains(item.uri), title: Name(g.name), onChanged: (_) => store.toggleInGroup(g, item.uri)),
             ListTile(
               leading: const Icon(Icons.add_rounded),
               title: const Text('New group'),
@@ -1481,7 +1503,7 @@ class VideoCard extends StatelessWidget {
                     ),
                   ),
                   if (!selecting)
-                    PopupMenuButton<String>(tooltip: 'More', padding: EdgeInsets.zero, onSelected: (a) => tile.act(context, a), itemBuilder: tile.menu),
+                    PopupMenuButton<String>(tooltip: tr('More'), padding: EdgeInsets.zero, onSelected: (a) => tile.act(context, a), itemBuilder: tile.menu),
                 ],
               ),
             ),

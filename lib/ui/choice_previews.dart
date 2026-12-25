@@ -1,11 +1,12 @@
 import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 
 import '../store/app_store.dart';
 import 'tokens.dart';
 import 'widgets.dart';
+import 'lang.dart';
 
 /// A setting chosen by picture: a slider of large previews, one in the middle with its neighbours peeking. Swipe (or tap a
 /// neighbour) and the one that lands in the middle is chosen.
@@ -97,7 +98,7 @@ class _PictureChoiceState<T> extends State<PictureChoice<T>> {
                           return Semantics(
                             button: true,
                             selected: on,
-                            label: name,
+                            label: tr(name),
                             child: AnimatedScale(
                               scale: on ? 1 : .86,
                               duration: const Duration(milliseconds: 220),
@@ -232,6 +233,7 @@ class PlayerSketch extends StatelessWidget {
         children: [for (final r in rows) Padding(padding: const EdgeInsets.symmetric(vertical: 1.5), child: r)],
       ),
     );
+    if (layout case BarLayout.rail || BarLayout.free || BarLayout.studio) return _framed(accent, panelColour, line, progress, transport);
     final bar = switch (layout) {
       BarLayout.classic => panel([
         progress,
@@ -247,7 +249,7 @@ class PlayerSketch extends StatelessWidget {
           if (top) ...[const SizedBox(height: 3), transport()],
         ],
       ),
-      BarLayout.centre => panel([progress, info]),
+      BarLayout.centre || BarLayout.rail || BarLayout.free || BarLayout.studio => panel([progress, info]),
       BarLayout.video => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -274,6 +276,85 @@ class PlayerSketch extends StatelessWidget {
             top ? topRow : bar,
           ],
         ),
+      ),
+    );
+  }
+
+  /// The layouts that aren't one panel at the top or bottom.
+  Widget _framed(Color accent, Color panel, Widget Function(double, {double alpha}) line, Widget progress, Widget Function({double scale}) transport) {
+    Widget box(Widget child, {double pad = 4}) => Container(
+      padding: EdgeInsets.all(pad),
+      decoration: BoxDecoration(color: panel, borderRadius: BorderRadius.circular(6)),
+      child: child,
+    );
+    final dots = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [for (var i = 0; i < 3; i++) Padding(padding: const EdgeInsets.symmetric(horizontal: 1.5), child: line(5, alpha: .8))],
+    );
+    return DecoratedBox(
+      decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF4A3058), Color(0xFF9A6A52), Color(0xFF2E4466)])),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: switch (layout) {
+          BarLayout.rail => Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Align(alignment: Alignment.topLeft, child: line(30)),
+              ),
+              box(
+                Column(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
+                    ),
+                    const SizedBox(height: 4),
+                    Expanded(child: Container(width: 3, color: accent)),
+                    const SizedBox(height: 4),
+                    line(6, alpha: .8),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          BarLayout.free => Stack(
+            children: [
+              Align(alignment: const Alignment(-.9, -.8), child: box(line(26))),
+              Align(alignment: const Alignment(.5, -.2), child: box(transport())),
+              Align(
+                alignment: const Alignment(-.3, .55),
+                child: FractionallySizedBox(widthFactor: .7, child: box(progress, pad: 2)),
+              ),
+              Align(alignment: Alignment.bottomRight, child: box(dots)),
+            ],
+          ),
+          _ => Column(
+            children: [
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    box(
+                      Column(
+                        children: [for (var i = 0; i < 4; i++) Padding(padding: const EdgeInsets.only(bottom: 4), child: line(18))],
+                      ),
+                    ),
+                    const Spacer(),
+                    box(
+                      Column(
+                        children: [for (var i = 0; i < 3; i++) Padding(padding: const EdgeInsets.only(bottom: 5), child: line(22))],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 3),
+              box(Column(mainAxisSize: MainAxisSize.min, children: [transport(scale: .8), const SizedBox(height: 3), progress])),
+            ],
+          ),
+        },
       ),
     );
   }
@@ -501,4 +582,114 @@ class TileSketch extends StatelessWidget {
 Widget themeSketch(DarkStyle? style, {bool split = false}) {
   final (bg, _, high, text, _) = Tokens.colours(style);
   return ThemeSketch(background: bg, card: high, text: text, split: split);
+}
+
+/// The player's real panel over a picture, so the opacity slider shows exactly what a video will.
+class PanelPreview extends StatelessWidget {
+  const PanelPreview(this.store, {super.key});
+  final AppStore store;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    // Straight from the store: the app's own theme fades to a new value and would trail behind the finger.
+    data: Tokens.theme(Theme.of(context).brightness, store),
+    child: ExcludeSemantics(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(Tokens.radiusSm + 3),
+              child: CustomPaint(
+                painter: const _Scene(),
+                child: Builder(
+                  builder: (context) {
+                    final st = ShowBoStyle.of(context), accent = Theme.of(context).colorScheme.primary;
+                    return Padding(
+                      padding: const EdgeInsets.all(Tokens.gap * 1.5),
+                      child: Column(
+                        children: [
+                          const Spacer(),
+                          Glass(
+                            padding: const EdgeInsets.all(Tokens.gap * 1.5),
+                            child: Column(
+                              children: [
+                                SizedBox(
+                                  height: 8,
+                                  child: CustomPaint(painter: _Progress(accent, curved: false), size: const Size(double.infinity, 8)),
+                                ),
+                                const SizedBox(height: Tokens.gap),
+                                Row(
+                                  children: [
+                                    const Expanded(child: _PanelText('Sample video')),
+                                    for (final i in const [Icons.closed_caption_outlined, Icons.speed_rounded, Icons.settings_outlined])
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: Tokens.gap),
+                                        child: Builder(
+                                          builder: (context) => Icon(i, size: st.icon * .8, color: Theme.of(context).colorScheme.onSurface),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Text in the panel's own ink, which some looks change.
+class _PanelText extends StatelessWidget {
+  const _PanelText(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) => Text(
+    text,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.onSurface),
+  );
+}
+
+/// A sunset with hard edges and both bright and dark parts behind the panel, so clear and dense panels look different.
+class _Scene extends CustomPainter {
+  const _Scene();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height, p = Paint();
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF4A3058), Color(0xFFE08A5A), Color(0xFFF6D9A8)],
+        ).createShader(Offset.zero & size),
+    );
+    canvas.drawCircle(Offset(w * .68, h * .55), h * .17, p..color = Tokens.cream);
+    void hill(Color c, List<double> xy) {
+      final path = Path()..moveTo(0, h);
+      for (var i = 0; i < xy.length; i += 2) {
+        path.lineTo(w * xy[i], h * xy[i + 1]);
+      }
+      canvas.drawPath(path..lineTo(w, h), p..color = c);
+    }
+
+    hill(const Color(0xFF7A4A66), [0, .62, .2, .42, .42, .74, .58, .6, .8, .8, 1, .58]);
+    hill(const Color(0xFF2E2440), [0, .84, .18, .7, .36, .92, .6, .78, .78, .96, 1, .82]);
+  }
+
+  @override
+  bool shouldRepaint(_Scene old) => false;
 }

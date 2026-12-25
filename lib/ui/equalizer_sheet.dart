@@ -1,11 +1,12 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 
 import '../engine/playback_engine.dart';
 import '../store/app_store.dart';
 import 'tokens.dart';
 import 'widgets.dart';
+import 'lang.dart';
 
 SoundSettings soundFrom(AppStore s) => SoundSettings(
   on: s.get(S.eqOn),

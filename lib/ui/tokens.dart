@@ -162,7 +162,8 @@ class ShowBoStyle extends ThemeExtension<ShowBoStyle> {
       PanelLook.clear => const Color(0x24000000),
       PanelLook.dark => const Color(0xFF0A0A0F).withValues(alpha: s.get(S.glass).clamp(0.45, 0.95)),
       PanelLook.darkSolid => const Color(0xFF0A0A0F),
-      PanelLook.frosted => const Color(0x29FFFFFF),
+      // White mist while clear; it turns smoky as it gets denser, so the white icons and text stay readable.
+      PanelLook.frosted => Color.lerp(Colors.white, const Color(0xFF3A323C), ((s.get(S.frost) - 0.16) / 0.4).clamp(0, 1))!.withValues(alpha: s.get(S.frost)),
     },
     look: s.get(S.panelLook),
     blur: s.get(S.blur) && s.get(S.panelLook) != PanelLook.solid && s.get(S.panelLook) != PanelLook.darkSolid && s.get(S.panelLook) != PanelLook.clear,

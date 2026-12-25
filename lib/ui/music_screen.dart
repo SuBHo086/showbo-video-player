@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
 
 import '../library/library.dart';
 import '../music/lyrics.dart';
@@ -13,10 +13,14 @@ import '../platform/device.dart';
 import '../store/app_store.dart';
 import 'equalizer_sheet.dart';
 import 'format.dart';
+import '../engine/sleep_timer.dart';
+import 'player_more.dart';
 import 'player_screen.dart' show PlayerTimeline;
+import 'song_actions.dart';
 import 'tokens.dart';
 import 'visualizer.dart';
 import 'widgets.dart';
+import 'lang.dart';
 
 /// Cover art, or a branded placeholder when the file has none.
 class Art extends StatelessWidget {
@@ -65,7 +69,7 @@ class Art extends StatelessWidget {
 void openNowPlaying(BuildContext context, MusicController music) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MusicPlayerScreen(music: music)));
 
-enum _MusicView { songs, albums, artists }
+enum _MusicView { songs, albums, artists, playlists }
 
 /// The Music tab: every song on the device by title, album or artist.
 class MusicTab extends StatefulWidget {
@@ -107,6 +111,42 @@ class _MusicTabState extends State<MusicTab> {
           ),
         );
 
+  void _openPlaylist(VideoGroup p) {
+    final view = PlaylistView(playlist: p, library: lib, music: widget.music, onPlay: _play);
+    isWide(context)
+        ? showPanel<void>(
+            context,
+            (_) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SectionHeader(p.name, icon: Icons.queue_music_rounded),
+                Expanded(child: view),
+              ],
+            ),
+          )
+        : Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => PageScaffold(
+                appBar: AppBar(title: Name(p.name)),
+                body: view,
+                bottomNavigationBar: MiniPlayer(music: widget.music),
+              ),
+            ),
+          );
+  }
+
+  Object? _keptFor, _keptValue;
+
+  /// This page is drawn again on every play and pause; the songs are only sorted into albums or artists again when they change.
+  T _kept<T>(String what, T Function() make) {
+    final now = (what, lib.songs);
+    if (_keptFor != now) {
+      _keptFor = now;
+      _keptValue = make();
+    }
+    return _keptValue as T;
+  }
+
   Widget _songList(List<SongItem> list, {EdgeInsets padding = EdgeInsets.zero}) => list.isEmpty
       ? ListView(children: const [Note('No songs here.')])
       : isWide(context)
@@ -122,6 +162,7 @@ class _MusicTabState extends State<MusicTab> {
               subtitle: Text('${s.artist} · ${formatTime(s.duration)}', maxLines: 1, overflow: TextOverflow.ellipsis),
               selected: widget.music.song?.uri == s.uri,
               onTap: () => _play(list, i),
+              trailing: SongMenu(song: s, music: widget.music),
             );
           },
         );
@@ -150,7 +191,7 @@ class _MusicTabState extends State<MusicTab> {
     const bottom = EdgeInsets.only(bottom: Tokens.navHeight * 2 + Tokens.pad * 3); // room for the mini player and the nav
     final q = widget.query;
     if (q.isNotEmpty) {
-      return _songList(lib.songs.where((s) => '${s.title} ${s.artist} ${s.album}'.toLowerCase().contains(q)).toList(), padding: bottom);
+      return _songList(_kept('q$q', () => lib.songs.where((s) => '${s.title} ${s.artist} ${s.album}'.toLowerCase().contains(q)).toList()), padding: bottom);
     }
     final cs = Theme.of(context).colorScheme;
     Widget body;
@@ -158,11 +199,13 @@ class _MusicTabState extends State<MusicTab> {
       case _MusicView.songs:
         body = _songList(lib.songs, padding: bottom);
       case _MusicView.albums:
-        final albums = <int, List<SongItem>>{};
-        for (final s in lib.songs) {
-          (albums[s.albumId] ??= []).add(s);
-        }
-        final keys = albums.keys.toList()..sort((a, b) => albums[a]!.first.album.toLowerCase().compareTo(albums[b]!.first.album.toLowerCase()));
+        final (albums, keys) = _kept('albums', () {
+          final albums = <Object, List<SongItem>>{};
+          for (final s in lib.songs) {
+            (albums[s.albumId == 0 ? s.album : s.albumId] ??= []).add(s); // Windows has no album numbers: by name
+          }
+          return (albums, albums.keys.toList()..sort((a, b) => albums[a]!.first.album.toLowerCase().compareTo(albums[b]!.first.album.toLowerCase())));
+        });
         body = GridView.builder(
           padding: const EdgeInsets.fromLTRB(Tokens.pad * 1.5, 0, Tokens.pad * 1.5, Tokens.navHeight * 2 + Tokens.pad * 3),
           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -197,11 +240,13 @@ class _MusicTabState extends State<MusicTab> {
           },
         );
       case _MusicView.artists:
-        final artists = <String, List<SongItem>>{};
-        for (final s in lib.songs) {
-          (artists[s.artist] ??= []).add(s);
-        }
-        final names = artists.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+        final (artists, names) = _kept('artists', () {
+          final artists = <String, List<SongItem>>{};
+          for (final s in lib.songs) {
+            (artists[s.artist] ??= []).add(s);
+          }
+          return (artists, artists.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())));
+        });
         body = ListView.builder(
           padding: bottom,
           itemCount: names.length,
@@ -212,6 +257,8 @@ class _MusicTabState extends State<MusicTab> {
             onTap: () => _push(names[i], artists[names[i]]!),
           ),
         );
+      case _MusicView.playlists:
+        body = Playlists(library: lib, store: widget.music.store, padding: bottom, onOpen: _openPlaylist);
     }
     return Column(
       children: [
@@ -222,7 +269,12 @@ class _MusicTabState extends State<MusicTab> {
               Expanded(
                 child: Row(
                   children: [
-                    for (final (v, name) in const [(_MusicView.songs, 'Songs'), (_MusicView.albums, 'Albums'), (_MusicView.artists, 'Artists')])
+                    for (final (v, name) in const [
+                      (_MusicView.songs, 'Songs'),
+                      (_MusicView.albums, 'Albums'),
+                      (_MusicView.artists, 'Artists'),
+                      (_MusicView.playlists, 'Playlists'),
+                    ])
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.only(right: Tokens.gap),
@@ -230,7 +282,7 @@ class _MusicTabState extends State<MusicTab> {
                             showCheckmark: false,
                             label: SizedBox(
                               width: double.infinity,
-                              child: Text(name, textAlign: TextAlign.center),
+                              child: FittedBox(fit: BoxFit.scaleDown, child: Text(name)),
                             ),
                             selected: _view == v,
                             onSelected: (_) => setState(() => _view = v),
@@ -243,7 +295,7 @@ class _MusicTabState extends State<MusicTab> {
               if (lib.songs.isNotEmpty) ...[
                 const SizedBox(width: Tokens.gap),
                 IconButton.filled(
-                  tooltip: 'Shuffle all',
+                  tooltip: tr('Shuffle all'),
                   icon: const Icon(Icons.shuffle_rounded),
                   onPressed: () {
                     widget.music.store.set(S.shuffle, true);
@@ -299,12 +351,12 @@ class MiniPlayer extends StatelessWidget {
                   ),
                 ),
                 IconButton(
-                  tooltip: e.playing ? 'Pause' : 'Play',
+                  tooltip: tr(e.playing ? 'Pause' : 'Play'),
                   icon: Icon(e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
                   onPressed: e.playOrPause,
                 ),
-                IconButton(tooltip: 'Next', icon: const Icon(Icons.skip_next_rounded), onPressed: music.next),
-                IconButton(tooltip: 'Stop music', icon: const Icon(Icons.close_rounded), onPressed: music.stop),
+                IconButton(tooltip: tr('Next'), icon: const Icon(Icons.skip_next_rounded), onPressed: music.next),
+                IconButton(tooltip: tr('Stop music'), icon: const Icon(Icons.close_rounded), onPressed: music.stop),
               ],
             ),
           ),
@@ -325,41 +377,77 @@ class MusicPlayerScreen extends StatefulWidget {
 
 class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
   MusicController get m => widget.music;
-  bool _lyrics = false;
+  bool _lyrics = false, _watching = false;
+  late final _life = AppLifecycleListener(onShow: () => _watch(true), onHide: () => _watch(false)); // nobody sees it with the screen off
+
+  void _watch(bool on) {
+    if (_watching == on) return;
+    m.watch(_watching = on);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _life;
+    WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _watch(true) : null);
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    _watch(false);
+    super.dispose();
+  }
 
   void _queue() => showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (ctx) {
-      final next = m.upNext;
-      return SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              const SectionHeader('Up next', icon: Icons.queue_music_rounded),
-              for (final (k, s) in next.indexed)
-                ListTile(
+    builder: (ctx) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
+        child: ListenableBuilder(
+          listenable: m,
+          builder: (ctx, _) {
+            final next = m.upNext;
+            return ReorderableListView.builder(
+              shrinkWrap: true,
+              buildDefaultDragHandles: false,
+              header: const SectionHeader('Up next', icon: Icons.queue_music_rounded),
+              itemCount: next.length,
+              onReorderItem: m.moveUpNext,
+              itemBuilder: (ctx, k) {
+                final s = next[k];
+                return ListTile(
+                  key: ValueKey((s.uri, k)),
                   leading: Art(song: s, size: 40),
                   title: Marquee(s.title, hoverOnly: true),
                   subtitle: Text(s.artist, maxLines: 1),
                   selected: k == 0,
+                  trailing: k == 0
+                      ? const Icon(Icons.graphic_eq_rounded)
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(tooltip: tr('Remove'), icon: const Icon(Icons.close_rounded), onPressed: () => m.removeUpNext(k)),
+                            ReorderableDragStartListener(index: k, child: const Icon(Icons.drag_indicator_rounded)),
+                          ],
+                        ),
                   onTap: () {
                     Navigator.pop(ctx);
                     m.go(k);
                   },
-                ),
-            ],
-          ),
+                );
+              },
+            );
+          },
         ),
-      );
-    },
+      ),
+    ),
   );
 
   Future<void> _loadLyricsFile() async {
-    final files = await FilePicker.pickFiles(dialogTitle: 'Choose a lyrics file (.lrc or .txt)');
+    final files = await FilePicker.pickFiles(dialogTitle: tr('Choose a lyrics file (.lrc or .txt)'));
     if (files.isEmpty || !mounted) return;
     final f = files.first;
     final ext = f.extension?.toLowerCase();
@@ -402,25 +490,35 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
           title: const Text('Now playing'),
           actions: [
             IconButton(
-              tooltip: _lyrics ? 'Hide lyrics' : 'Lyrics',
+              tooltip: tr(_lyrics ? 'Hide lyrics' : 'Lyrics'),
               isSelected: _lyrics,
               color: _lyrics ? cs.primary : null,
               icon: const Icon(Icons.lyrics_rounded),
               onPressed: () => setState(() => _lyrics = !_lyrics),
             ),
             PopupMenuButton<VisualizerStyle>(
-              tooltip: 'Visualizer style',
+              tooltip: tr('Visualizer style'),
               icon: const Icon(Icons.blur_circular_rounded),
               initialValue: style,
-              onSelected: (v) => store.set(S.visualizer, v),
+              onSelected: m.setVisualizer,
               itemBuilder: (_) => [for (final e in visualizerNames.entries) PopupMenuItem(value: e.key, child: Text(e.value))],
             ),
             IconButton(
-              tooltip: 'Equalizer',
+              tooltip: tr('Equalizer'),
               icon: const Icon(Icons.equalizer_rounded),
               onPressed: () => EqualizerSheet.show(context, store, () => e.setSound(soundFrom(store))),
             ),
-            IconButton(tooltip: 'Up next', icon: const Icon(Icons.queue_music_rounded), onPressed: _queue),
+            ListenableBuilder(
+              listenable: sleepTimer,
+              builder: (context, _) => IconButton(
+                tooltip: tr('Sleep timer'),
+                isSelected: sleepTimer.on,
+                color: sleepTimer.on ? cs.primary : null,
+                icon: const Icon(Icons.bedtime_outlined),
+                onPressed: () => showPanel<void>(context, (_) => SleepSheet(pause: m.pause, what: 'song')),
+              ),
+            ),
+            IconButton(tooltip: tr('Up next'), icon: const Icon(Icons.queue_music_rounded), onPressed: _queue),
           ],
         ),
         body: Stack(
@@ -525,33 +623,33 @@ class _MusicPlayerScreenState extends State<MusicPlayerScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
                             IconButton(
-                              tooltip: store.get(S.shuffle) ? 'Shuffle on' : 'Shuffle off',
+                              tooltip: tr(store.get(S.shuffle) ? 'Shuffle on' : 'Shuffle off'),
                               isSelected: store.get(S.shuffle),
                               color: store.get(S.shuffle) ? cs.primary : cs.onSurfaceVariant,
                               icon: const Icon(Icons.shuffle_rounded),
                               onPressed: m.toggleShuffle,
                             ),
-                            IconButton(tooltip: 'Previous', iconSize: 36, icon: const Icon(Icons.skip_previous_rounded), onPressed: m.previous),
+                            IconButton(tooltip: tr('Previous'), iconSize: 36, icon: const Icon(Icons.skip_previous_rounded), onPressed: m.previous),
                             DecoratedBox(
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
                                 boxShadow: st.animate ? [BoxShadow(color: cs.primary.withValues(alpha: 0.5), blurRadius: 24)] : null,
                               ),
                               child: IconButton.filled(
-                                tooltip: e.playing ? 'Pause' : 'Play',
+                                tooltip: tr(e.playing ? 'Pause' : 'Play'),
                                 iconSize: 44,
                                 padding: const EdgeInsets.all(Tokens.pad * 1.2),
                                 icon: Icon(e.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
                                 onPressed: e.playOrPause,
                               ),
                             ),
-                            IconButton(tooltip: 'Next', iconSize: 36, icon: const Icon(Icons.skip_next_rounded), onPressed: m.next),
+                            IconButton(tooltip: tr('Next'), iconSize: 36, icon: const Icon(Icons.skip_next_rounded), onPressed: m.next),
                             IconButton(
-                              tooltip: switch (repeat) {
+                              tooltip: tr(switch (repeat) {
                                 LoopMode.off => 'Repeat off',
                                 LoopMode.all => 'Repeat all',
                                 LoopMode.one => 'Repeat this song',
-                              },
+                              }),
                               color: repeat == LoopMode.off ? cs.onSurfaceVariant : cs.primary,
                               icon: Icon(repeat == LoopMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded),
                               onPressed: m.cycleRepeat,
@@ -1034,6 +1132,7 @@ class _SongTableState extends State<SongTable> {
                 heading('Artist', _SongSort.artist, flex: 3),
                 heading('Album', _SongSort.album, flex: 3),
                 heading('Length', _SongSort.length, align: TextAlign.end),
+                const SizedBox(width: 48),
               ],
             ),
           ),
@@ -1081,6 +1180,10 @@ class _SongTableState extends State<SongTable> {
                           SizedBox(
                             width: 72,
                             child: Text(formatTime(s.duration), textAlign: TextAlign.end, style: quiet),
+                          ),
+                          SizedBox(
+                            width: 48,
+                            child: SongMenu(song: s, music: widget.music),
                           ),
                         ],
                       ),
